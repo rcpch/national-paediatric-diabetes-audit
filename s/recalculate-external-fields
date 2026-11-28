@@ -1,0 +1,30 @@
+#!/bin/bash
+
+set -e  # Exit on error
+
+# Fills in missing fields calculated from external APIs (patient location, IMD
+# quintile and GP practice; visit centiles and SDS) for an audit period.
+# Pass --rebuild to recalculate them all instead.
+# *** The project's containers MUST BE RUNNING! ***
+#
+# Usage:
+#   s/recalculate-external-fields 2026-2027                 — missing values only
+#   s/recalculate-external-fields 2026-2027 --rebuild       — full rebuild
+#   s/recalculate-external-fields 2026-2027 --dry-run       — count lookups, no API calls
+
+AUDIT_PERIOD=""
+EXTRA_ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        --*) EXTRA_ARGS+=("$arg") ;;
+        *) AUDIT_PERIOD="$arg" ;;
+    esac
+done
+
+if [ -z "$AUDIT_PERIOD" ]; then
+    echo "Usage: s/recalculate-external-fields <audit-period-slug> [--rebuild] [--dry-run]" >&2
+    exit 1
+fi
+
+echo "Recalculating external fields for audit period $AUDIT_PERIOD..."
+docker compose exec django python manage.py recalculate_external_fields --audit-period "$AUDIT_PERIOD" "${EXTRA_ARGS[@]}"

@@ -1,6 +1,14 @@
+from io import StringIO
+
+from django import forms
 from django.conf import settings
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.sessions.models import Session
+from django.core.exceptions import PermissionDenied
+from django.core.management import CommandError, call_command
+from django.shortcuts import redirect
+from django.template.response import TemplateResponse
+from django.urls import path
 from two_factor.admin import AdminSiteOTPRequiredMixin
 
 from .general_functions.group_for_group import group_for_role
@@ -18,7 +26,42 @@ from .models import (
 )
 
 
+class AuditPeriodChoiceField(forms.ModelChoiceField):
+    def label_from_instance(self, obj):
+        return obj.display_name()
+
+
+class RecalculateExternalFieldsForm(forms.Form):
+    MISSING_ONLY = "missing"
+    REBUILD = "rebuild"
+
+    audit_period = AuditPeriodChoiceField(
+        label="Audit period",
+        queryset=AuditPeriod.objects.order_by("-start_date"),
+        to_field_name="slug",
+        empty_label="Select an audit period",
+    )
+    mode = forms.ChoiceField(
+        label="What to recalculate",
+        choices=[
+            (MISSING_ONLY, "Only fill in missing values"),
+            (REBUILD, "Full rebuild: recalculate every patient and visit"),
+        ],
+        initial=MISSING_ONLY,
+        widget=forms.RadioSelect,
+        help_text="If a run times out, rerun with 'Only fill in missing values' until nothing is left.",
+    )
+
+    def command_options(self):
+        return {
+            "audit_period": self.cleaned_data["audit_period"].slug,
+            "rebuild": self.cleaned_data["mode"] == self.REBUILD,
+        }
+
+
 class NPDAAdminSite(AdminSiteOTPRequiredMixin, admin.AdminSite):
+    index_template = "admin/npda/index.html"
+
     def has_permission(self, request):
         if settings.LOCAL_DEV_BYPASS_2FA_AND_CAPTCHA and (
             request.user.is_superuser or request.user.is_staff
@@ -26,6 +69,69 @@ class NPDAAdminSite(AdminSiteOTPRequiredMixin, admin.AdminSite):
             return True
 
         return super().has_permission(request)
+
+    def get_urls(self):
+        custom_urls = [
+            path(
+                "recalculate-external-fields/",
+                self.admin_view(self.recalculate_external_fields_view),
+                name="recalculate_external_fields",
+            ),
+        ]
+        return custom_urls + super().get_urls()
+
+    def recalculate_external_fields_view(self, request):
+        if not request.user.is_superuser:
+            raise PermissionDenied
+
+        form = RecalculateExternalFieldsForm(request.POST or None)
+        output = None
+        confirm = False
+
+        if request.method == "POST" and form.is_valid():
+            action = request.POST.get("action")
+            stdout = StringIO()
+
+            try:
+                if action == "preview":
+                    call_command(
+                        "recalculate_external_fields",
+                        dry_run=True,
+                        stdout=stdout,
+                        **form.command_options(),
+                    )
+                    output = stdout.getvalue()
+                    confirm = True
+                elif action == "run":
+                    call_command(
+                        "recalculate_external_fields",
+                        stdout=stdout,
+                        stderr=stdout,
+                        **form.command_options(),
+                    )
+                    output_lines = stdout.getvalue().strip().splitlines()
+                    completion_message = (
+                        output_lines[-1] if output_lines else "Command completed."
+                    )
+                    messages.success(request, completion_message)
+                    return redirect("admin:index")
+            except CommandError as error:
+                messages.error(request, str(error))
+
+        context = self.each_context(request)
+        context.update(
+            {
+                "title": "Recalculate external fields",
+                "form": form,
+                "output": output,
+                "confirm": confirm,
+            }
+        )
+        return TemplateResponse(
+            request,
+            "admin/npda/recalculate_external_fields.html",
+            context,
+        )
 
 
 admin.site.__class__ = NPDAAdminSite

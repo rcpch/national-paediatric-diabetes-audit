@@ -222,6 +222,7 @@ async def csv_upload(
             gp_practice_ods_code=fields["gp_practice_ods_code"],
             gp_practice_postcode=None,
             async_client=async_client,
+            england_imd_year=submission.audit_period.get_england_imd_year(),
         )
 
         return form

@@ -1,0 +1,69 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    &rsaquo; Recalculate external fields
+  </div>
+{% endblock %}
+
+{% block content %}
+  <div id="content-main">
+    <p>
+      This tool runs <code>recalculate_external_fields</code>. For the patients
+      and visits in the selected audit period it looks up the fields calculated
+      from external APIs: location (postcodes.io), IMD quintile (RCPCH Census
+      Platform), GP practice (NHS ODS) and height, weight and BMI centiles and
+      SDS (RCPCH Digital Growth Charts). By default it only fills in missing
+      values; a full rebuild recalculates them all. A failed lookup never clears
+      an existing value.
+    </p>
+
+    {% if confirm %}
+      <div class="module">
+        <h2>Preview for {{ form.cleaned_data.audit_period.display_name }}</h2>
+        <pre style="white-space: pre-wrap; padding: 10px;">{{ output }}</pre>
+      </div>
+      <ul class="messagelist">
+        <li class="warning">
+          This makes API calls for the patients and visits counted above and can
+          take several minutes for a whole audit period. Keep this page open until
+          it finishes. If it times out, run it again with "Only fill in missing
+          values" to pick up where it stopped.
+        </li>
+      </ul>
+
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="audit_period" value="{{ form.cleaned_data.audit_period.slug }}">
+        <input type="hidden" name="mode" value="{{ form.cleaned_data.mode }}">
+        <div class="submit-row">
+          <button type="submit" class="default" name="action" value="run">Recalculate</button>
+          <a href="{% url 'admin:recalculate_external_fields' %}" class="closelink">Cancel</a>
+        </div>
+      </form>
+    {% else %}
+      <form method="post" novalidate>
+        {% csrf_token %}
+        {% if form.non_field_errors %}{{ form.non_field_errors }}{% endif %}
+        <fieldset class="module aligned">
+          {% for field in form %}
+            <div class="form-row{% if field.errors %} errors{% endif %}">
+              {{ field.errors }}
+              <div class="flex-container">
+                {{ field.label_tag }}
+                {{ field }}
+              </div>
+              {% if field.help_text %}
+                <div class="help">{{ field.help_text }}</div>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </fieldset>
+        <div class="submit-row">
+          <button type="submit" class="default" name="action" value="preview">Preview</button>
+        </div>
+      </form>
+    {% endif %}
+  </div>
+{% endblock %}

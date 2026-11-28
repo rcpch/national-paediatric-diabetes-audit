@@ -217,19 +217,22 @@ All convenience scripts live in `s/`. They must be run from the repo root.
 | `s/psql`              | Connect to Postgres (local or Azure, see script for options)    |
 | `s/create-superuser`  | Create a Django superuser inside the container                  |
 | `s/start-celery-dev`  | Start Celery worker for local development                       |
+| `s/recalculate-external-fields` | Fill in (or `--rebuild`) API-calculated fields for an audit period |
 
-### IMD recalculation command (basic use)
+### External fields recalculation command (basic use)
 
-Use the management command below to recalculate `index_of_multiple_deprivation_quintile`
-for patients in an audit period using postcode country and audit-period-aware England year mapping.
+Fields calculated from external APIs (patient location, IMD quintile and GP practice; visit height/weight/BMI centiles and SDS) can be filled in for an audit period with `recalculate_external_fields`. It reuses `validate_patient_async` / `validate_visit_async` from `project/npda/forms/external_patient_validators.py` and `external_visit_validators.py`, so any new external lookup should be added there. The England IMD year comes from `AuditPeriod.get_england_imd_year()`.
 
 ```bash
-# Dry run against default audit period
-python manage.py recalculate_imd --dry-run
+# Fill in missing values for an audit period (the audit period is required)
+s/recalculate-external-fields 2026-2027
 
-# Run for a specific audit period
-python manage.py recalculate_imd --audit-period 2026-2027
+# Recalculate everything, or count lookups without calling any APIs
+python manage.py recalculate_external_fields --audit-period 2026-2027 --rebuild
+python manage.py recalculate_external_fields --audit-period 2026-2027 --dry-run
 ```
+
+Superusers can run it from the Django admin (**Administrative tools → Recalculate external fields**, `NPDAAdminSite.recalculate_external_fields_view` in `project/npda/admin.py`).
 
 For full options and examples, see `documentation/docs/developer/useful-scripts.md`.
 

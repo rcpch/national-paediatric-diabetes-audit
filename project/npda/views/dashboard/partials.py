@@ -36,20 +36,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_CHART_HTML_HEIGHT = "18rem"
 
 
-def _english_imd_year_for_audit_period(audit_period) -> int:
-    """Map NPDA dataset year to England IMD publication year."""
-    return 2025 if audit_period.get_dataset_year() >= 2026 else 2019
-
-
 def _map_initial_era_for_audit_period(audit_period) -> str:
     """
     Map library era semantics:
     - 2021 era => England 2025 IMD (2021 boundaries)
     - 2011 era => England 2019 IMD (2011 boundaries)
     """
-    return (
-        "2021" if _english_imd_year_for_audit_period(audit_period) == 2025 else "2011"
-    )
+    return "2021" if audit_period.get_england_imd_year() == 2025 else "2011"
 
 
 def _map_initial_nation_for_organisation(organisation: dict) -> str:
