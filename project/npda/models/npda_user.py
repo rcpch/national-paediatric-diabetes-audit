@@ -153,7 +153,8 @@ class NPDAUser(AbstractUser, PermissionsMixin):
     )
     is_active = models.BooleanField(default=False)
     is_staff = models.BooleanField(
-        # reflects if user has access to admin
+        # reflects if user has access to admin. Always equal to is_superuser:
+        # set in save()
         default=False
     )
     is_superuser = models.BooleanField(default=False)
@@ -309,6 +310,17 @@ class NPDAUser(AbstractUser, PermissionsMixin):
 
         if self.has_usable_password() and not self.email_confirmed:
             self.email_confirmed = True
+
+        # https://github.com/rcpch/national-paediatric-diabetes-audit/issues/1565
+        # Django admin access is restricted to superusers, so is_staff (which
+        # Django checks for admin access) always follows is_superuser.
+        self.is_staff = self.is_superuser
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and (
+            "is_superuser" in update_fields or "is_staff" in update_fields
+        ):
+            kwargs["update_fields"] = {*update_fields, "is_superuser", "is_staff"}
+
         return super().save(*args, **kwargs)
 
     class Meta:
