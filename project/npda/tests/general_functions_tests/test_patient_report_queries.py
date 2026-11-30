@@ -935,7 +935,10 @@ class TestPatientReportAdmissionQueries:
         rows = {
             row["pk"]: row
             for row in qs.values(
-                "pk", "number_of_admissions", "number_of_dka_admissions"
+                "pk",
+                "number_of_admissions",
+                "number_of_dka_admissions",
+                "number_of_other_admissions",
             )
         }
 
@@ -949,6 +952,10 @@ class TestPatientReportAdmissionQueries:
         )
         assert rows[patient.pk]["number_of_dka_admissions"] == 0, (
             "Non-DKA admission must not count as 'DKA at diagnosis'"
+        )
+        assert rows[patient.pk]["number_of_other_admissions"] == 1, (
+            "Non-DKA admission within +/- 10 days of diagnosis must count as "
+            "'Other admissions'"
         )
 
     @pytest.mark.parametrize(
@@ -1150,6 +1157,71 @@ class TestPatientReportAdmissionQueries:
             "Admission 11 days after diagnosis is outside the window"
         )
         assert rows[past_boundary.pk]["number_of_admissions"] == 1
+
+    @pytest.mark.parametrize(
+        "get_audit_period,stabilisation_code,dka_code,is_2026",
+        [
+            (_get_audit_period_2021.__func__, 1, 2, False),  # 2021 dataset
+            (_get_audit_period_2026.__func__, 5, 1, True),  # 2026 dataset
+        ],
+        ids=["2021", "2026"],
+    )
+    def test_other_admissions_column_counts_the_remainder(
+        self,
+        get_audit_period,
+        stabilisation_code,
+        dka_code,
+        is_2026,
+        seed_groups_fixture,
+        seed_users_fixture,
+        seed_audit_periods_fixture,
+    ):
+        """'Other admissions' counts every valid admission not in the other
+        two columns: non-DKA admissions within +/- 10 days of diagnosis and
+        admissions with only a discharge date. The three columns sum to the
+        patient's total valid admissions."""
+        user, pdu = self._get_user_and_pdu()
+        audit_period = get_audit_period()
+        reason_field = (
+            "hospital_admission_reason_2026" if is_2026 else "hospital_admission_reason"
+        )
+
+        patient = PatientFactory(
+            nhs_number=f"800{7 if not is_2026 else 17}777770",
+            diabetes_type=DIABETES_TYPES[0][0],
+            date_of_birth=audit_period.start_date - relativedelta(years=15),
+            diagnosis_date=audit_period.start_date + relativedelta(days=45),
+        )
+        start = audit_period.start_date
+
+        def admission(days, reason, admitted=True):
+            VisitFactory(
+                patient=patient,
+                visit_date=start + relativedelta(days=days),
+                hospital_admission_date=(
+                    start + relativedelta(days=days) if admitted else None
+                ),
+                hospital_discharge_date=start + relativedelta(days=days + 2),
+                **{reason_field: reason},
+            )
+
+        admission(150, stabilisation_code)  # not associated with diagnosis
+        admission(46, dka_code)  # DKA at diagnosis
+        admission(48, stabilisation_code)  # other: non-DKA at diagnosis
+        admission(200, dka_code, admitted=False)  # other: discharge date only
+
+        self._create_submission(pdu, audit_period, user, [patient])
+
+        qs = annotate_admissions(build_base_queryset(pdu, audit_period), audit_period)
+        row = qs.values(
+            "number_of_admissions",
+            "number_of_dka_admissions",
+            "number_of_other_admissions",
+        ).get(pk=patient.pk)
+
+        assert row["number_of_admissions"] == 1
+        assert row["number_of_dka_admissions"] == 1
+        assert row["number_of_other_admissions"] == 2
 
     @pytest.mark.parametrize(
         "get_audit_period,stabilisation_code,dka_code,is_2026",

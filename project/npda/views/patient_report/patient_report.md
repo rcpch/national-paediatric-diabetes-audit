@@ -122,6 +122,7 @@ The same methodology applies to carbohydrate counting, though the threshold is 1
 - Median HbA1c mmol/mol (%)
 - Admissions not associated with diagnosis
 - Admissions - DKA at diagnosis
+- Other admissions
 
 This category relates only to patients that have had a hospital admission during the audit period. Only patients with Type 1 diabetes are included, and patients aged 25 or over at the start of the audit period are excluded. The patient list must match `count_admissions()` (T1DM only), which powers the "Hospital Admissions" panel in the unit report — the number of rows here equals the count shown there. Both are deliberately narrower than KPI 46, whose cohort is all diabetes types.
 
@@ -129,8 +130,9 @@ Column definitions (published patient report):
 
 - **Admissions not associated with diagnosis**: count of admissions whose admission date is NOT within +/- 10 days of diagnosis.
 - **Admissions - DKA at diagnosis**: count of DKA admissions whose admission date IS within +/- 10 days of diagnosis.
+- **Other admissions**: count of every other valid admission — non-DKA admissions within +/- 10 days of diagnosis, and admissions with no admission date (only a discharge date in the audit period), whose relationship to diagnosis can't be determined.
 
-An admission within +/- 10 days of diagnosis that is not DKA appears in neither column, but the patient is still listed (they have had a valid admission). HbA1c values exclude measurements from the first 90 days post-diagnosis. There are no flags as seen in Health Checks, only the values listed. The counts are totals during the audit period.
+The three columns always sum to the patient's total valid admissions in the audit period, so every listed patient has a non-zero count in at least one column. HbA1c values exclude measurements from the first 90 days post-diagnosis. There are no flags as seen in Health Checks, only the values listed. The counts are totals during the audit period.
 
 **Dataset field mapping:**
 
@@ -138,6 +140,7 @@ An admission within +/- 10 days of diagnosis that is not DKA appears in neither 
 |--------|------------|------------|-------|
 | Admissions not associated with diagnosis | `hospital_admission_date` / `hospital_admission_reason` | same | Both datasets; excludes admissions within +/- 10 days of diagnosis |
 | Admissions - DKA at diagnosis | `hospital_admission_reason` (DKA value) | same | Both datasets; DKA admissions within +/- 10 days of diagnosis only |
+| Other admissions | `hospital_admission_date` / `hospital_admission_reason` | same | Both datasets; all valid admissions not counted in the two columns above |
 | Initial pH at admission | *(absent)* | `blood_gas_ph` | 2026 only; display value from DKA visit |
 | Initial bicarbonate at admission | *(absent)* | `blood_gas_bicarbonate` | 2026 only; display value from DKA visit |
 
@@ -253,6 +256,7 @@ This should involve:
 - Filter to patients with at least one valid admission in the audit period (any timing relative to diagnosis), so the row count matches KPI 46 / `count_admissions()` and the dashboard "Hospital Admissions" panel.
 - Admissions not associated with diagnosis: `Count` visits with a valid admission reason and admission/discharge date in the audit range whose admission date is NOT within +/- 10 days of diagnosis.
 - Admissions - DKA at diagnosis: `Count` visits with a valid admission reason and admission/discharge date in the audit range whose admission date IS within +/- 10 days of diagnosis AND whose reason is DKA.
+- Other admissions: total valid admissions minus the two columns above (they are disjoint subsets), computed as an `F()` expression over the `Count` annotations.
 - Mean/median HbA1c: compute from valid visits excluding the first 90 days post-diagnosis.
 - TODO: initial pH and bicarbonate are pending data model; leave code comments for later.
 

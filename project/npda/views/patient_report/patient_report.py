@@ -238,6 +238,7 @@ def calculate_queryset(
             "is_complete_year_of_care",
             "number_of_admissions",
             "number_of_dka_admissions",
+            "number_of_other_admissions",
         )
         pt_qs = patient_report_queries.calculate_hba1c_values(pt_qs, audit_period)
         return pt_qs, patient_identifier
@@ -335,6 +336,7 @@ class PatientReportView(
                 "kpi_45_median_hba1c",
                 "number_of_admissions",
                 "number_of_dka_admissions",
+                "number_of_other_admissions",
             },
             TableCategories.TREATMENT.value: {
                 "treatment_regimen",
@@ -676,6 +678,7 @@ def download_patient_report(request, audit_period, pdu):
                         for field in [
                             "number_of_admissions",
                             "number_of_dka_admissions",
+                            "number_of_other_admissions",
                         ]:
                             data[field].append(row[field])
 

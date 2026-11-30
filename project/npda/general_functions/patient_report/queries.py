@@ -544,10 +544,14 @@ def annotate_admissions(qs, audit_period):
     - number_of_dka_admissions, "Admissions - DKA at diagnosis":
       DKA admissions whose admission date IS within +/- 10 days of diagnosis.
 
-    An admission within +/- 10 days of diagnosis that is not DKA falls into
-    neither column, but the patient is still listed (they have had a valid
-    admission). Admissions with no admission date fall into neither column
-    either. HbA1c values shown alongside exclude measurements from the first
+    - number_of_other_admissions, "Other admissions": every other valid
+      admission, i.e. non-DKA admissions within +/- 10 days of diagnosis,
+      and admissions whose position relative to diagnosis can't be
+      determined (no admission date, only a discharge date in the audit
+      period). The three columns always sum to the patient's total valid
+      admissions in the audit period.
+
+    HbA1c values shown alongside exclude measurements from the first
     90 days post-diagnosis (see calculate_hba1c_values).
     """
     audit_range = (audit_period.start_date, audit_period.end_date)
@@ -628,6 +632,20 @@ def annotate_admissions(qs, audit_period):
                 filter=valid_admission & within_10_days_of_diagnosis & dka_reason,
                 distinct=True,
             ),
+            total_admissions=Count(
+                "visit",
+                filter=valid_admission,
+                distinct=True,
+            ),
+        )
+        .annotate(
+            # "Other admissions": the remainder. The two columns above are
+            # disjoint subsets of all valid admissions, so subtracting them
+            # leaves exactly the admissions that fit neither definition
+            # (avoids negating a nullable multi-valued lookup in a filter).
+            number_of_other_admissions=F("total_admissions")
+            - F("number_of_admissions")
+            - F("number_of_dka_admissions"),
         )
     )
 
