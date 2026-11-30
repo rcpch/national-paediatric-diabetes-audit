@@ -26,7 +26,12 @@ def sync_is_staff_with_is_superuser(apps, schema_editor):
     NPDAUser = apps.get_model("npda", "NPDAUser")
     VisitActivity = apps.get_model("npda", "VisitActivity")
 
-    mismatched = NPDAUser.objects.exclude(is_staff=F("is_superuser"))
+    # Lock the rows until the migration's transaction commits, so a save by
+    # the previous revision (still serving during deploy) can't change the
+    # flags between recording the change and making it.
+    mismatched = NPDAUser.objects.select_for_update().exclude(
+        is_staff=F("is_superuser")
+    )
     changes = list(mismatched.values_list("pk", "is_staff", "is_superuser"))
 
     VisitActivity.objects.bulk_create(

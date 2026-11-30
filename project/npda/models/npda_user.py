@@ -314,12 +314,16 @@ class NPDAUser(AbstractUser, PermissionsMixin):
         # https://github.com/rcpch/national-paediatric-diabetes-audit/issues/1565
         # Django admin access is restricted to superusers, so is_staff (which
         # Django checks for admin access) always follows is_superuser.
-        self.is_staff = self.is_superuser
+        # A partial save that doesn't write either flag (e.g. Django's
+        # update_last_login) leaves them alone: changing is_staff in memory
+        # only would have the change signals log and email a flag change that
+        # was never saved.
         update_fields = kwargs.get("update_fields")
-        if update_fields is not None and (
-            "is_superuser" in update_fields or "is_staff" in update_fields
-        ):
-            kwargs["update_fields"] = {*update_fields, "is_superuser", "is_staff"}
+        admin_flags = {"is_superuser", "is_staff"}
+        if update_fields is None or admin_flags & set(update_fields):
+            self.is_staff = self.is_superuser
+            if update_fields is not None:
+                kwargs["update_fields"] = {*update_fields, *admin_flags}
 
         return super().save(*args, **kwargs)
 

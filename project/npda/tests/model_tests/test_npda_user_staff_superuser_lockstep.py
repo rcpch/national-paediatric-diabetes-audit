@@ -5,6 +5,7 @@ https://github.com/rcpch/national-paediatric-diabetes-audit/issues/1565
 """
 
 import importlib
+from unittest.mock import patch
 
 import pytest
 from django.apps import apps as django_apps
@@ -65,6 +66,24 @@ def test_update_fields_with_is_superuser_saves_is_staff(seed_groups_fixture):
 
     user.refresh_from_db()
     assert user.is_staff is True
+
+
+@pytest.mark.django_db
+def test_unrelated_partial_save_leaves_flags_and_logs_nothing(seed_groups_fixture):
+    user = NPDAUserFactory(role=AUDIT_CENTRE_EDITOR)
+    # Out of step, as a user saved by an earlier revision could be
+    NPDAUser.objects.filter(pk=user.pk).update(is_staff=True)
+    user.refresh_from_db()
+
+    with patch("project.npda.signals._send_admin_notification") as notify:
+        user.first_name = "Renamed"
+        user.save(update_fields=["first_name"])
+
+    notify.assert_not_called()
+    assert user.is_staff is True
+    assert not VisitActivity.objects.filter(
+        npdauser=user, activity=CHANGED_ADMIN_FLAG
+    ).exists()
 
 
 @pytest.mark.django_db
