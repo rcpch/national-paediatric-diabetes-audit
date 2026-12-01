@@ -18,7 +18,15 @@ Visit (``validate_visit_async``):
 By default only missing values are filled in, for example where an API was
 unavailable when the patient or visit was saved, so the command can be rerun
 until nothing is left. ``--rebuild`` recalculates every field for every patient
-and visit in scope. A failed lookup never clears an existing value.
+and visit in scope.
+
+Each field group (location, IMD quintile, GP practice, height, weight and BMI)
+is handled on its own:
+- A failed lookup never clears an existing value, including in a rebuild.
+- If one API raises an unexpected error, the other groups are still filled in.
+- A value is only written if the record still has the inputs the lookup used
+  (and, when filling in missing values, the value is still missing), so a
+  record edited while the lookup ran is never overwritten.
 
 Usage:
     # Fill in missing values for an audit period:
@@ -43,7 +51,7 @@ from dataclasses import dataclass, field
 from asgiref.sync import async_to_sync
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Q
+from django.db.models import Model, Q
 from httpx import AsyncClient
 
 from project.constants.postcodes import (
@@ -177,38 +185,39 @@ def _is_value(value) -> bool:
     return value is not None and not isinstance(value, ValidationError)
 
 
+STATUSES = ("updated", "unchanged", "failed", "changed", "errors")
+
+
 @dataclass
 class Counts:
-    """updated / unchanged / failed counts per field group."""
+    """
+    Per field group:
+    - updated: a new value was saved
+    - unchanged: the lookup returned the value already saved
+    - failed: the lookup returned no value, so the existing value was kept
+    - changed: the record changed while the lookup ran, so it was left alone
+    - errors: the lookup raised an unexpected error
+    """
 
     groups: tuple[str, ...]
     by_group: dict = field(init=False)
-    errors: int = 0
 
     def __post_init__(self):
-        self.by_group = {
-            group: {"updated": 0, "unchanged": 0, "failed": 0} for group in self.groups
-        }
+        self.by_group = {group: dict.fromkeys(STATUSES, 0) for group in self.groups}
 
     def add(self, group, status):
         self.by_group[group][status] += 1
 
     def summary(self):
-        return ", ".join(
-            f"{FIELD_GROUP_LABELS[group]} {c['updated']} updated"
-            + (f"/{c['unchanged']} unchanged" if c["unchanged"] else "")
-            + f"/{c['failed']} failed"
-            for group, c in self.by_group.items()
+        return "; ".join(
+            f"{FIELD_GROUP_LABELS[group]} {counts['updated']} updated"
+            + "".join(
+                f", {counts[status]} {status}"
+                for status in STATUSES[1:]
+                if counts[status]
+            )
+            for group, counts in self.by_group.items()
         )
-
-
-def _record_change(changes, counts, group, old_values: dict, new_values: dict):
-    """Adds new_values to changes, counting the group as updated or unchanged."""
-    if all(old_values[key] == value for key, value in new_values.items()):
-        counts.add(group, "unchanged")
-    else:
-        counts.add(group, "updated")
-        changes.update(new_values)
 
 
 def _patient_identifier(patient):
@@ -254,7 +263,7 @@ class Command(BaseCommand):
             raise CommandError(f"Unknown audit period: {slug}")
 
         self.verbosity = options["verbosity"]
-        rebuild = options["rebuild"]
+        self.rebuild = rebuild = options["rebuild"]
         pz_code = options.get("pz_code")
 
         patients = Patient.objects.filter(
@@ -315,10 +324,8 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 f"Done ({scope}, {mode}). "
-                f"Patients ({len(patient_work)} processed): {patient_counts.summary()}, "
-                f"{patient_counts.errors} errors. "
-                f"Visits ({len(visit_work)} processed): {visit_counts.summary()}, "
-                f"{visit_counts.errors} errors."
+                f"Patients ({len(patient_work)} processed): {patient_counts.summary()}. "
+                f"Visits ({len(visit_work)} processed): {visit_counts.summary()}."
             )
         )
 
@@ -349,21 +356,23 @@ class Command(BaseCommand):
         async def run_one(process, obj, needed, counts, label):
             async with semaphore:
                 try:
-                    await process(obj, needed, counts)
+                    await process(obj, needed, counts, label)
                 except Exception as exc:
-                    counts.errors += 1
-                    self.stderr.write(self.style.ERROR(f"  {label}: ERROR — {exc}"))
-                    logger.exception("recalculate_external_fields failed for %s", label)
+                    # Unexpected, e.g. a database error. Lookup errors are
+                    # handled per field group in _lookup_each.
+                    for group in needed:
+                        counts.add(group, "errors")
+                    self._report_error(label, exc)
 
         async with AsyncClient() as client:
 
-            async def process_patient(patient, needed, counts):
+            async def process_patient(patient, needed, counts, label):
                 await self._process_patient(
-                    patient, needed, counts, client, england_imd_year
+                    patient, needed, counts, label, client, england_imd_year
                 )
 
-            async def process_visit(visit, needed, counts):
-                await self._process_visit(visit, needed, counts, client)
+            async def process_visit(visit, needed, counts, label):
+                await self._process_visit(visit, needed, counts, label, client)
 
             async with asyncio.TaskGroup() as tg:
                 for patient, needed in patient_work:
@@ -389,152 +398,239 @@ class Command(BaseCommand):
 
         return patient_counts, visit_counts
 
-    async def _process_patient(self, patient, needed, counts, client, england_imd_year):
-        needs_postcode = bool(needed & {"location", "imd"})
-        needs_gp = "gp_practice" in needed
+    def _report_error(self, label, exc, group=None):
+        where = f"{label} ({FIELD_GROUP_LABELS[group]})" if group else label
+        self.stderr.write(self.style.ERROR(f"  {where}: ERROR — {exc}"))
+        logger.error("recalculate_external_fields failed for %s", where, exc_info=exc)
 
-        # Only pass the inputs for the lookups we need, so no other API is called
-        result = await validate_patient_async(
-            postcode=patient.postcode if needs_postcode else None,
-            gp_practice_ods_code=patient.gp_practice_ods_code if needs_gp else None,
-            gp_practice_postcode=patient.gp_practice_postcode if needs_gp else None,
-            async_client=client,
-            england_imd_year=england_imd_year,
-        )
+    async def _lookup_each(self, needed, lookup):
+        """
+        Returns {group: result or exception} for each needed field group.
 
-        old = {
-            "location_bng": patient.location_bng,
-            "location_wgs84": patient.location_wgs84,
-            "index_of_multiple_deprivation_quintile": patient.index_of_multiple_deprivation_quintile,
-            "gp_practice_ods_code": patient.gp_practice_ods_code,
-            "gp_practice_postcode": patient.gp_practice_postcode,
-        }
-        changes = {}
+        Makes one call for all the groups. If that raises, calls again for each
+        group on its own, so one failing API (for example the Census Platform)
+        does not stop the other fields (for example the location) being filled in.
+        """
+        try:
+            result = await lookup(needed)
+            return dict.fromkeys(needed, result)
+        except Exception as exc:
+            if len(needed) == 1:
+                return dict.fromkeys(needed, exc)
 
-        if "location" in needed:
-            if _is_value(result.location_bng) and _is_value(result.location_wgs84):
-                _record_change(
-                    changes,
-                    counts,
-                    "location",
-                    old,
-                    {
-                        "location_bng": result.location_bng,
-                        "location_wgs84": result.location_wgs84,
-                    },
-                )
-            else:
-                counts.add("location", "failed")
+        results = {}
+        for group in needed:
+            try:
+                results[group] = await lookup({group})
+            except Exception as exc:
+                results[group] = exc
+        return results
 
-        if "imd" in needed:
-            quintile = result.index_of_multiple_deprivation_quintile
-            if _is_value(quintile):
-                _record_change(
-                    changes,
-                    counts,
-                    "imd",
-                    old,
-                    {"index_of_multiple_deprivation_quintile": quintile},
-                )
-            else:
-                counts.add("imd", "failed")
+    async def _save(
+        self,
+        model: type[Model],
+        obj,
+        guard: Q,
+        new_values: dict,
+        counts: Counts,
+        group: str,
+        complete: bool = True,
+    ) -> bool:
+        """
+        Saves new_values if they differ from what is on obj, and returns whether
+        it did. guard must match the inputs the lookup used (and, when filling
+        in missing values, that they are still missing), so a record edited
+        while the lookup ran is left alone rather than overwritten.
 
-        if needs_gp:
-            if _is_value(result.gp_practice_ods_code) and _is_value(
-                result.gp_practice_postcode
-            ):
-                _record_change(
-                    changes,
-                    counts,
-                    "gp_practice",
-                    old,
-                    {
-                        "gp_practice_ods_code": result.gp_practice_ods_code,
-                        "gp_practice_postcode": result.gp_practice_postcode,
-                    },
-                )
-            else:
-                counts.add("gp_practice", "failed")
+        An incomplete result (e.g. a BMI without its centile) is saved but
+        counted as failed, so a rerun picks it up.
+        """
+        if all(getattr(obj, key) == value for key, value in new_values.items()):
+            counts.add(group, "unchanged" if complete else "failed")
+            return False
 
-        if changes:
-            # .update() rather than .save() so nothing else on the record changes
-            await Patient.objects.filter(pk=patient.pk).aupdate(**changes)
+        # .update() rather than .save() so nothing else on the record changes
+        updated = await model.objects.filter(guard, pk=obj.pk).aupdate(**new_values)
+        if not updated:
+            counts.add(group, "changed")
+            return False
 
-        if self.verbosity >= 2:
-            self.stdout.write(
-                f"  Patient {_patient_identifier(patient)}: "
-                + (", ".join(sorted(changes)) if changes else "no changes")
+        counts.add(group, "updated" if complete else "failed")
+        return True
+
+    async def _process_patient(
+        self, patient, needed, counts, label, client, england_imd_year
+    ):
+        def lookup(groups):
+            uses_postcode = bool(groups & {"location", "imd"})
+            uses_gp = "gp_practice" in groups
+            # Only pass the inputs for the lookups we need, so no other API is called
+            return validate_patient_async(
+                postcode=patient.postcode if uses_postcode else None,
+                gp_practice_ods_code=patient.gp_practice_ods_code if uses_gp else None,
+                gp_practice_postcode=patient.gp_practice_postcode if uses_gp else None,
+                async_client=client,
+                england_imd_year=england_imd_year,
+                lookup_imd="imd" in groups,
             )
 
-    async def _process_visit(self, visit, needed, counts, client):
-        patient = visit.patient
-        needs_height = bool(needed & {"height", "bmi"})
-        needs_weight = bool(needed & {"weight", "bmi"})
+        results = await self._lookup_each(needed, lookup)
+        rebuild = self.rebuild
+        same_postcode = Q(postcode=patient.postcode)
 
-        result = await validate_visit_async(
-            birth_date=patient.date_of_birth,
-            observation_date=visit.height_weight_observation_date,
-            sex=patient.sex,
-            height=visit.height if needs_height else None,
-            weight=visit.weight if needs_weight else None,
-            async_client=client,
-        )
-
-        old = {
-            "height_centile": visit.height_centile,
-            "height_sds": visit.height_sds,
-            "weight_centile": visit.weight_centile,
-            "weight_sds": visit.weight_sds,
-            "bmi": visit.bmi,
-            "bmi_centile": visit.bmi_centile,
-            "bmi_sds": visit.bmi_sds,
+        guards = {
+            "location": same_postcode
+            & (
+                Q()
+                if rebuild
+                else Q(location_bng__isnull=True) | Q(location_wgs84__isnull=True)
+            ),
+            "imd": same_postcode
+            & (
+                Q()
+                if rebuild
+                else Q(index_of_multiple_deprivation_quintile__isnull=True)
+            ),
+            # Either is the input to the lookup, and in missing mode one of them
+            # is the missing value, so both must be unchanged
+            "gp_practice": Q(
+                gp_practice_ods_code=patient.gp_practice_ods_code,
+                gp_practice_postcode=patient.gp_practice_postcode,
+            ),
         }
-        changes = {}
 
-        for group in ("height", "weight"):
+        def new_values_for(group, result):
+            if group == "location":
+                if _is_value(result.location_bng) and _is_value(result.location_wgs84):
+                    return {
+                        "location_bng": result.location_bng,
+                        "location_wgs84": result.location_wgs84,
+                    }
+            elif group == "imd":
+                quintile = result.index_of_multiple_deprivation_quintile
+                if _is_value(quintile):
+                    return {"index_of_multiple_deprivation_quintile": quintile}
+            elif group == "gp_practice":
+                if _is_value(result.gp_practice_ods_code) and _is_value(
+                    result.gp_practice_postcode
+                ):
+                    return {
+                        "gp_practice_ods_code": result.gp_practice_ods_code,
+                        "gp_practice_postcode": result.gp_practice_postcode,
+                    }
+            return None
+
+        saved = []
+        for group in PATIENT_FIELD_GROUPS:
             if group not in needed:
                 continue
-            centile_sds = getattr(result, f"{group}_result")
-            if isinstance(centile_sds, CentileAndSDS):
-                _record_change(
-                    changes,
-                    counts,
-                    group,
-                    old,
+            result = results[group]
+            if isinstance(result, Exception):
+                counts.add(group, "errors")
+                self._report_error(label, result, group)
+                continue
+            new_values = new_values_for(group, result)
+            if new_values is None:
+                counts.add(group, "failed")
+            elif await self._save(
+                Patient, patient, guards[group], new_values, counts, group
+            ):
+                saved.extend(new_values)
+
+        self._report_saved(label, saved)
+
+    async def _process_visit(self, visit, needed, counts, label, client):
+        patient = visit.patient
+
+        def lookup(groups):
+            uses_height = bool(groups & {"height", "bmi"})
+            uses_weight = bool(groups & {"weight", "bmi"})
+            return validate_visit_async(
+                birth_date=patient.date_of_birth,
+                observation_date=visit.height_weight_observation_date,
+                sex=patient.sex,
+                height=visit.height if uses_height else None,
+                weight=visit.weight if uses_weight else None,
+                async_client=client,
+            )
+
+        results = await self._lookup_each(needed, lookup)
+        rebuild = self.rebuild
+
+        # The inputs every calculation uses
+        same_inputs = Q(
+            height_weight_observation_date=visit.height_weight_observation_date,
+            patient__date_of_birth=patient.date_of_birth,
+            patient__sex=patient.sex,
+        )
+
+        def missing(*fields):
+            if rebuild:
+                return Q()
+            q = Q()
+            for name in fields:
+                q |= Q(**{f"{name}__isnull": True})
+            return q
+
+        guards = {
+            "height": same_inputs
+            & Q(height=visit.height)
+            & missing("height_centile", "height_sds"),
+            "weight": same_inputs
+            & Q(weight=visit.weight)
+            & missing("weight_centile", "weight_sds"),
+            "bmi": same_inputs
+            & Q(height=visit.height, weight=visit.weight)
+            & missing("bmi", "bmi_centile", "bmi_sds"),
+        }
+
+        saved = []
+        for group in VISIT_FIELD_GROUPS:
+            if group not in needed:
+                continue
+            result = results[group]
+            if isinstance(result, Exception):
+                counts.add(group, "errors")
+                self._report_error(label, result, group)
+                continue
+
+            complete = True
+            if group in ("height", "weight"):
+                centile_sds = getattr(result, f"{group}_result")
+                new_values = (
                     {
                         f"{group}_centile": centile_sds.centile,
                         f"{group}_sds": centile_sds.sds,
-                    },
+                    }
+                    if isinstance(centile_sds, CentileAndSDS)
+                    else {}
                 )
             else:
+                new_values = {}
+                if result.bmi is not None:
+                    new_values["bmi"] = result.bmi
+                if isinstance(result.bmi_result, CentileAndSDS):
+                    new_values["bmi_centile"] = result.bmi_result.centile
+                    new_values["bmi_sds"] = result.bmi_result.sds
+                # A BMI centile can't be calculated without a known sex, but the
+                # BMI itself can. Save what we have (e.g. the BMI if its centile
+                # lookup failed) but count it as failed.
+                sex_known = patient.sex in (1, 2)
+                complete = "bmi" in new_values and (
+                    "bmi_centile" in new_values or not sex_known
+                )
+
+            if not new_values:
                 counts.add(group, "failed")
+            elif await self._save(
+                Visit, visit, guards[group], new_values, counts, group, complete
+            ):
+                saved.extend(new_values)
 
-        if "bmi" in needed:
-            new_values = {}
-            if result.bmi is not None:
-                new_values["bmi"] = result.bmi
-            if isinstance(result.bmi_result, CentileAndSDS):
-                new_values["bmi_centile"] = result.bmi_result.centile
-                new_values["bmi_sds"] = result.bmi_result.sds
+        self._report_saved(label, saved)
 
-            # A BMI centile can't be calculated without a known sex, but the
-            # BMI itself can
-            sex_known = patient.sex in (1, 2)
-            complete = "bmi" in new_values and (
-                "bmi_centile" in new_values or not sex_known
-            )
-            if complete:
-                _record_change(changes, counts, "bmi", old, new_values)
-            else:
-                # Keep what we have (e.g. the BMI if its centile lookup failed)
-                changes.update(new_values)
-                counts.add("bmi", "failed")
-
-        if changes:
-            await Visit.objects.filter(pk=visit.pk).aupdate(**changes)
-
+    def _report_saved(self, label, saved):
         if self.verbosity >= 2:
             self.stdout.write(
-                f"  Visit {visit.pk}: "
-                + (", ".join(sorted(changes)) if changes else "no changes")
+                f"  {label}: " + (", ".join(saved) if saved else "no changes")
             )

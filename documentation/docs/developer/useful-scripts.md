@@ -75,7 +75,10 @@ Superusers can also run it from the Django admin: **Administrative tools → Rec
 
 - `--audit-period` is required. Patients in that audit period's active submissions, and their visits, are processed.
 - By default only missing values are looked up, so the command can be rerun until nothing is left. `--rebuild` looks up every field again, for example after a change to the IMD dataset.
-- A failed lookup never clears an existing value, including during a rebuild.
+- Each field group (location, IMD quintile, GP practice, height, weight, BMI) is handled on its own:
+    - A failed lookup never clears an existing value, including during a rebuild.
+    - If one API raises an unexpected error (for example a Census Platform timeout), the other groups are still filled in.
+    - A value is only written if the record still has the inputs the lookup used (postcode; GP ODS code and postcode; date of birth, sex, measurement date, height and weight) and, when filling in missing values, the value is still missing. A record edited while the lookup ran is left alone and counted as "changed".
 - Records without the data needed for a lookup are skipped: no postcode or an unknown/reciprocal postcode (location and IMD), Jersey and Isle of Man postcodes (IMD), no GP ODS code or postcode (GP practice), and no date of birth, measurement date, or known sex (centiles).
 - Values are saved with a queryset `.update()`, so nothing else on the record changes.
 - The England IMD year comes from `AuditPeriod.get_england_imd_year()`:
