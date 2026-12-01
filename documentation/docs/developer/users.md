@@ -91,7 +91,7 @@ The NPDAUser model subclasses the AbstractUser
 This has the basic django user functions but has the following extra custom fields
 
 - `is_active`: boolean - not that if this is `False`, the user cannot login, and is automatically logged out if actively in a session: this is default django behaviour.
-- `is_staff`: boolean - this is a django field which defines access to the Django Admin
+- `is_staff`: boolean - this is a django field which defines access to the Django Admin. Django admin access is restricted to superusers, so `NPDAUser.save()` always sets it to `is_superuser`: setting it on its own has no effect.
 - `is_superuser`: boolean - this is a django field which give access to all models, including the admin
 - `is_patient_or_carer`: boolean - a custom field that defines the user is a patient or carer
 - `role` - user type as above

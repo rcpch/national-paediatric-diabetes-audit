@@ -60,17 +60,23 @@ def test_user_creation_logs_role_and_flags(
     assert f"is_staff: '{is_staff}'" in creation.details
 
 
-@pytest.mark.parametrize("field", ["is_superuser", "is_staff"])
 @pytest.mark.django_db
-def test_admin_flag_change_is_logged_and_emailed(seed_groups_fixture, field):
+def test_admin_flag_change_is_logged_and_emailed(seed_groups_fixture):
     user = NPDAUserFactory(role=AUDIT_CENTRE_EDITOR)
 
-    notify = _change(user, **{field: True})
+    # is_staff follows is_superuser (see NPDAUser.save), so both change
+    notify = _change(user, is_superuser=True)
 
     notify.assert_called_once()
     assert notify.call_args.args[0] == user
-    assert notify.call_args.args[1] == {field: {"old": False, "new": True}}
-    assert _logged(user, CHANGED_ADMIN_FLAG).filter(details__contains=field).exists()
+    assert notify.call_args.args[1] == {
+        "is_superuser": {"old": False, "new": True},
+        "is_staff": {"old": False, "new": True},
+    }
+    for field in ["is_superuser", "is_staff"]:
+        assert (
+            _logged(user, CHANGED_ADMIN_FLAG).filter(details__contains=field).exists()
+        )
 
 
 @pytest.mark.django_db
