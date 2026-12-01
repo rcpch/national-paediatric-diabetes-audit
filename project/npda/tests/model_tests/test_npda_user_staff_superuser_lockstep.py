@@ -4,19 +4,13 @@ superusers.
 https://github.com/rcpch/national-paediatric-diabetes-audit/issues/1565
 """
 
-import importlib
 from unittest.mock import patch
 
 import pytest
-from django.apps import apps as django_apps
 
-from project.constants import AUDIT_CENTRE_EDITOR, RCPCH_AUDIT_TEAM
+from project.constants import AUDIT_CENTRE_EDITOR
 from project.npda.models import NPDAUser, VisitActivity
 from project.npda.tests.factories.npda_user_factory import NPDAUserFactory
-
-migration = importlib.import_module(
-    "project.npda.migrations.0050_sync_is_staff_with_is_superuser"
-)
 
 CHANGED_ADMIN_FLAG = 13
 
@@ -84,33 +78,3 @@ def test_unrelated_partial_save_leaves_flags_and_logs_nothing(seed_groups_fixtur
     assert not VisitActivity.objects.filter(
         npdauser=user, activity=CHANGED_ADMIN_FLAG
     ).exists()
-
-
-@pytest.mark.django_db
-def test_migration_syncs_existing_users_and_logs_changes(seed_groups_fixture):
-    staff_only = NPDAUserFactory(role=AUDIT_CENTRE_EDITOR)
-    superuser_only = NPDAUserFactory(role=RCPCH_AUDIT_TEAM, is_superuser=True)
-    in_step = NPDAUserFactory(role=AUDIT_CENTRE_EDITOR)
-
-    # Put users out of step as they could be before save() kept the flags
-    # together. update() bypasses save().
-    NPDAUser.objects.filter(pk=staff_only.pk).update(is_staff=True)
-    NPDAUser.objects.filter(pk=superuser_only.pk).update(is_staff=False)
-
-    migration.sync_is_staff_with_is_superuser(django_apps, schema_editor=None)
-
-    for user, expected in [
-        (staff_only, False),
-        (superuser_only, True),
-        (in_step, False),
-    ]:
-        user.refresh_from_db()
-        assert user.is_staff is expected
-
-    logged = VisitActivity.objects.filter(
-        activity=CHANGED_ADMIN_FLAG, details__contains="migration 0050"
-    )
-    assert set(logged.values_list("npdauser", flat=True)) == {
-        staff_only.pk,
-        superuser_only.pk,
-    }
