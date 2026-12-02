@@ -1,0 +1,22 @@
+{% extends "admin/index.html" %}
+
+{% block content %}
+  {% if request.user.is_superuser %}
+    <div class="npda-admin-tools">
+      <div class="module">
+        <table>
+          <caption>Administrative tools</caption>
+          <tbody>
+            <tr class="model-recalculateexternalfields">
+              <th scope="row">
+                <a href="{% url 'admin:recalculate_external_fields' %}">Recalculate external fields</a>
+              </th>
+              <td>Fill in missing, or rebuild, locations, IMD quintiles, GP practices and growth centiles for an audit period.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}

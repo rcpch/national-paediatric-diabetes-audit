@@ -147,7 +147,12 @@ async def validate_patient_async(
     gp_practice_postcode: str | None,
     async_client: AsyncClient,
     england_imd_year: int | None = None,
+    lookup_imd: bool = True,
 ) -> PatientExternalValidationResult:
+    """
+    Pass lookup_imd=False to skip the IMD lookup, for example to fill in a
+    location when the RCPCH Census Platform is failing.
+    """
     ret = PatientExternalValidationResult(None, None, None, None, None, None)
 
     # Call postcodes.io to validate and return the normalised postcode with location data
@@ -203,12 +208,15 @@ async def validate_patient_async(
         if england_imd_year is not None and postcode_country == "england":
             imd_year = england_imd_year
 
-        imd_task = _imd_for_postcode(
-            validated_postcode.normalised_postcode,
-            async_client,
-            imd_year=imd_year,
-            country=postcode_country,
-        )
+        if lookup_imd:
+            imd_task = _imd_for_postcode(
+                validated_postcode.normalised_postcode,
+                async_client,
+                imd_year=imd_year,
+                country=postcode_country,
+            )
+        else:
+            imd_task = future_resolve(None)
 
     index_of_multiple_deprivation_quintile = await imd_task
 

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -70,7 +71,13 @@ async def validate_visit_async(
     height: Decimal | None,
     weight: Decimal | None,
     async_client: AsyncClient,
+    centiles: Collection[str] = ("height", "weight", "bmi"),
 ) -> VisitExternalValidationResult:
+    """
+    centiles selects which of the height, weight and BMI centiles are looked
+    up. The BMI itself is always calculated when both measurements are given,
+    so centiles=() fills in a BMI without calling the API.
+    """
     ret = VisitExternalValidationResult(None, None, None, None)
 
     if not birth_date:
@@ -121,14 +128,30 @@ async def validate_visit_async(
         )
         return ret
 
+    # A value of None skips the lookup
     validate_height_task = _calculate_centiles_z_scores(
-        birth_date, observation_date, sex, "height", height, async_client
+        birth_date,
+        observation_date,
+        sex,
+        "height",
+        height if "height" in centiles else None,
+        async_client,
     )
     validate_weight_task = _calculate_centiles_z_scores(
-        birth_date, observation_date, sex, "weight", weight, async_client
+        birth_date,
+        observation_date,
+        sex,
+        "weight",
+        weight if "weight" in centiles else None,
+        async_client,
     )
     validate_bmi_task = _calculate_centiles_z_scores(
-        birth_date, observation_date, sex, "bmi", bmi, async_client
+        birth_date,
+        observation_date,
+        sex,
+        "bmi",
+        bmi if "bmi" in centiles else None,
+        async_client,
     )
 
     # This is the Python equivalent of Promise.allSettled

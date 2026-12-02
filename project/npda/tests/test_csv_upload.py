@@ -1110,6 +1110,26 @@ def test_lookup_index_of_multiple_deprivation(
     )
 
 
+@pytest.mark.django_db
+def test_lookup_index_of_multiple_deprivation_uses_audit_period_england_year(
+    test_user, single_row_valid_df, audit_period_for_dataset_year, dataset_year
+):
+    with patch(
+        "project.npda.general_functions.csv.csv_upload.validate_patient_async",
+        AsyncMock(return_value=MOCK_PATIENT_EXTERNAL_VALIDATION_RESULT),
+    ) as mock_validate_patient_async:
+        csv_upload_sync(
+            test_user, single_row_valid_df, _audit_period=audit_period_for_dataset_year
+        )
+
+    expected_england_imd_year = 2025 if dataset_year == 2026 else 2019
+    assert mock_validate_patient_async.call_count == 1
+    assert (
+        mock_validate_patient_async.mock_calls[0].kwargs["england_imd_year"]
+        == expected_england_imd_year
+    )
+
+
 @patch(
     "project.npda.general_functions.csv.csv_upload.validate_patient_async",
     AsyncMock(

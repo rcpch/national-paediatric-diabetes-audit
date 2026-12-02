@@ -81,7 +81,7 @@ The quintile is stored against each patient record and displayed on:
 - The **dashboard map** tooltip for each patient
 - The **patient report**, where it can be used to explore the relationship between deprivation and clinical outcomes
 
-Lookups are performed at the point of postcode validation during CSV upload, and can be recalculated in bulk by a system administrator using the `recalculate_imd` management command.
+Lookups are performed at the point of postcode validation during CSV upload, and can be filled in or recalculated in bulk by a system administrator using the `recalculate_external_fields` management command (also available in the Django admin under **Administrative tools**).
 
 ---
 

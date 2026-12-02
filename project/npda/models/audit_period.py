@@ -74,6 +74,14 @@ class AuditPeriod(models.Model):
         else:
             return 2021
 
+    def get_england_imd_year(self):
+        """
+        Return the England IMD publication year to use for postcode lookups in
+        this audit period: 2025 for the 2026 dataset, otherwise 2019. Wales,
+        Scotland and Northern Ireland have their own datasets and ignore this.
+        """
+        return 2025 if self.get_dataset_year() >= 2026 else 2019
+
     def display_name(self):
         return f"{self.start_date.year} - {self.end_date.year}"
 

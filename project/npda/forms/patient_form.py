@@ -135,7 +135,7 @@ class PatientForm(forms.ModelForm):
         if not self.audit_period:
             return None
 
-        return 2025 if self.audit_period.get_dataset_year() >= 2026 else 2019
+        return self.audit_period.get_england_imd_year()
 
     def _init_fields_by_dataset_year(self):
         """
