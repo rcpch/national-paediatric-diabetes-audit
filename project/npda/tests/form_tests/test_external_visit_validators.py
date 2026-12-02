@@ -265,3 +265,33 @@ async def test_passes_through_unexpected_error():
     ) as mock:
         with pytest.raises(Exception):  # noqa: B017
             await validate_visit_async(**VALID_FIELDS)
+
+
+async def test_no_centiles_still_calculates_bmi():
+    with patch(
+        "project.npda.forms.external_visit_validators.calculate_centiles_z_scores",
+        AsyncMock(return_value=(1, 2)),
+    ) as mock:
+        result = await validate_visit_async(**VALID_FIELDS, centiles=())
+
+        assert result.bmi is not None
+        assert result.height_result is None
+        assert result.weight_result is None
+        assert result.bmi_result is None
+
+        assert mock.call_count == 0
+
+
+async def test_only_selected_centiles_are_looked_up():
+    with patch(
+        "project.npda.forms.external_visit_validators.calculate_centiles_z_scores",
+        AsyncMock(return_value=(1, 2)),
+    ) as mock:
+        result = await validate_visit_async(**VALID_FIELDS, centiles={"bmi"})
+
+        assert result.height_result is None
+        assert result.weight_result is None
+        assert result.bmi_result.centile == 1
+
+        assert mock.call_count == 1
+        assert mock.call_args.kwargs["measurement_method"] == "bmi"

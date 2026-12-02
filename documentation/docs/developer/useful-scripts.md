@@ -48,6 +48,7 @@ Some patient and visit fields are calculated from external APIs when a record is
 s/recalculate-external-fields 2026-2027                # missing values only
 s/recalculate-external-fields 2026-2027 --rebuild      # recalculate everything
 s/recalculate-external-fields 2026-2027 --dry-run      # count lookups, no API calls
+s/recalculate-external-fields 2026-2027 --pz-code PZ130  # one PDU (options after the slug are passed through)
 ```
 
 ### Common usage patterns
@@ -74,9 +75,9 @@ Superusers can also run it from the Django admin: **Administrative tools → Rec
 ### Notes
 
 - `--audit-period` is required. Patients in that audit period's active submissions, and their visits, are processed.
-- By default only missing values are looked up, so the command can be rerun until nothing is left. `--rebuild` looks up every field again, for example after a change to the IMD dataset.
+- By default only missing values are looked up and written (a populated field is never overwritten, even when another field in its group is missing), so the command can be rerun until nothing is left. A BMI missing on its own is calculated locally without calling the Growth Charts API. `--rebuild` looks up every field again, for example after a change to the IMD dataset.
 - Each field group (location, IMD quintile, GP practice, height, weight, BMI) is handled on its own:
-    - A failed lookup never clears an existing value, including during a rebuild.
+    - A failed lookup, or a null centile or SDS from the Growth Charts API, never clears an existing value, including during a rebuild. A partial result (e.g. a centile without its SDS) saves what it has and is counted as failed.
     - If one API raises an unexpected error (for example a Census Platform timeout), the other groups are still filled in.
     - A value is only written if the record still has the inputs the lookup used (postcode; GP ODS code and postcode; date of birth, sex, measurement date, height and weight) and, when filling in missing values, the value is still missing. A record edited while the lookup ran is left alone and counted as "changed".
 - Records without the data needed for a lookup are skipped: no postcode or an unknown/reciprocal postcode (location and IMD), Jersey and Isle of Man postcodes (IMD), no GP ODS code or postcode (GP practice), and no date of birth, measurement date, or known sex (centiles).

@@ -659,3 +659,144 @@ def test_does_not_overwrite_a_visit_whose_patient_changed_during_lookup(
     assert visit.height_centile is None
     assert visit.weight_centile is None
     assert visit.bmi is None
+
+
+@pytest.mark.django_db
+def test_rebuild_does_not_clear_values_when_the_api_returns_nulls(
+    audit_period, submission
+):
+    patient = _make_patient(submission, **COMPLETE_PATIENT_FIELDS)
+    visit = _make_visit(
+        patient,
+        height_centile=Decimal("1.0"),
+        height_sds=Decimal("1.0"),
+        weight_centile=Decimal("2.0"),
+        weight_sds=Decimal("2.0"),
+        bmi=Decimal("23.1"),
+        bmi_centile=Decimal("3.0"),
+        bmi_sds=Decimal("3.0"),
+    )
+    result = VisitExternalValidationResult(
+        # No centile or SDS at all
+        height_result=CentileAndSDS(centile=None, sds=None),
+        # A centile without its SDS
+        weight_result=CentileAndSDS(centile=Decimal("60.2"), sds=None),
+        bmi=Decimal("23.1"),
+        bmi_result=CentileAndSDS(centile=None, sds=None),
+    )
+
+    _, _, output = _run(
+        "--audit-period", audit_period.slug, "--rebuild", visit_result=result
+    )
+
+    visit.refresh_from_db()
+    assert visit.height_centile == Decimal("1.0")
+    assert visit.height_sds == Decimal("1.0")
+    # The centile is saved, the SDS kept
+    assert visit.weight_centile == Decimal("60.2")
+    assert visit.weight_sds == Decimal("2.0")
+    assert visit.bmi_centile == Decimal("3.0")
+    assert visit.bmi_sds == Decimal("3.0")
+
+    assert "height centile 0 updated, 1 failed" in output
+    # Partial results count as failed so a rerun is expected
+    assert "weight centile 0 updated, 1 failed" in output
+    assert "BMI 0 updated, 1 failed" in output
+
+
+@pytest.mark.django_db
+def test_missing_mode_only_writes_missing_fields_of_a_group(audit_period, submission):
+    patient = _make_patient(
+        submission,
+        **(
+            COMPLETE_PATIENT_FIELDS
+            | {"gp_practice_ods_code": "G85023 ", "gp_practice_postcode": None}
+        ),
+    )
+    visit = _make_visit(
+        patient,
+        height_centile=Decimal("1.0"),
+        height_sds=Decimal("1.0"),
+        weight_centile=Decimal("2.0"),
+        weight_sds=Decimal("2.0"),
+        bmi=Decimal("20.0"),
+        bmi_centile=None,
+        bmi_sds=Decimal("3.0"),
+    )
+
+    _, mock_visit, _ = _run("--audit-period", audit_period.slug)
+
+    patient.refresh_from_db()
+    visit.refresh_from_db()
+
+    # Only the missing GP postcode is filled in, not the existing ODS code
+    assert patient.gp_practice_ods_code == "G85023 "
+    assert patient.gp_practice_postcode == "SE13 5PJ"
+
+    # Only the missing BMI centile is filled in
+    assert visit.bmi == Decimal("20.0")
+    assert visit.bmi_sds == Decimal("3.0")
+    assert visit.bmi_centile == Decimal("70.3")
+
+    # Only the BMI centile is looked up
+    assert mock_visit.await_args.kwargs["centiles"] == {"bmi"}
+
+
+@pytest.mark.django_db
+def test_missing_mode_leaves_a_group_alone_if_a_field_is_filled_during_lookup(
+    audit_period, submission
+):
+    patient = _make_patient(submission, **COMPLETE_PATIENT_FIELDS)
+    visit = _make_visit(patient)
+
+    async def validate(**kwargs):
+        # Saved through the form while the lookup runs
+        await Visit.objects.filter(pk=visit.pk).aupdate(height_sds=Decimal("9.9"))
+        return VISIT_RESULT
+
+    with (
+        patch(
+            f"{COMMAND}.validate_patient_async",
+            AsyncMock(return_value=PATIENT_RESULT),
+        ),
+        patch(f"{COMMAND}.validate_visit_async", AsyncMock(side_effect=validate)),
+    ):
+        stdout = StringIO()
+        call_command(
+            "recalculate_external_fields",
+            "--audit-period",
+            audit_period.slug,
+            stdout=stdout,
+        )
+
+    visit.refresh_from_db()
+    assert visit.height_sds == Decimal("9.9")
+    assert visit.height_centile is None
+    assert "height centile 0 updated, 1 changed" in stdout.getvalue()
+    assert visit.weight_centile == Decimal("60.2")
+
+
+@pytest.mark.django_db
+def test_missing_bmi_alone_is_calculated_without_calling_the_api(
+    audit_period, submission
+):
+    patient = _make_patient(submission, **COMPLETE_PATIENT_FIELDS)
+    visit = _make_visit(
+        patient,
+        height_centile=Decimal("1.0"),
+        height_sds=Decimal("1.0"),
+        weight_centile=Decimal("2.0"),
+        weight_sds=Decimal("2.0"),
+        bmi=None,
+        bmi_centile=Decimal("3.0"),
+        bmi_sds=Decimal("3.0"),
+    )
+
+    _, mock_visit, _ = _run("--audit-period", audit_period.slug)
+
+    visit.refresh_from_db()
+    assert visit.bmi == Decimal("23.1")
+    assert visit.bmi_centile == Decimal("3.0")
+    assert mock_visit.await_count == 1
+    # No centiles requested, so the validator makes no API calls
+    assert mock_visit.await_args.kwargs["centiles"] == set()

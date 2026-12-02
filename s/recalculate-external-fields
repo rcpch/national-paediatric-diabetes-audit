@@ -11,20 +11,18 @@ set -e  # Exit on error
 #   s/recalculate-external-fields 2026-2027                 — missing values only
 #   s/recalculate-external-fields 2026-2027 --rebuild       — full rebuild
 #   s/recalculate-external-fields 2026-2027 --dry-run       — count lookups, no API calls
+#   s/recalculate-external-fields 2026-2027 --pz-code PZ130 — one PDU
+#
+# The first argument is the audit period slug; the rest are passed to the
+# management command unchanged.
 
-AUDIT_PERIOD=""
-EXTRA_ARGS=()
-for arg in "$@"; do
-    case "$arg" in
-        --*) EXTRA_ARGS+=("$arg") ;;
-        *) AUDIT_PERIOD="$arg" ;;
-    esac
-done
+AUDIT_PERIOD="$1"
 
-if [ -z "$AUDIT_PERIOD" ]; then
-    echo "Usage: s/recalculate-external-fields <audit-period-slug> [--rebuild] [--dry-run]" >&2
+if [ -z "$AUDIT_PERIOD" ] || [[ "$AUDIT_PERIOD" == -* ]]; then
+    echo "Usage: s/recalculate-external-fields <audit-period-slug> [--rebuild] [--dry-run] [--pz-code PZxxx]" >&2
     exit 1
 fi
+shift
 
 echo "Recalculating external fields for audit period $AUDIT_PERIOD..."
-docker compose exec django python manage.py recalculate_external_fields --audit-period "$AUDIT_PERIOD" "${EXTRA_ARGS[@]}"
+docker compose exec django python manage.py recalculate_external_fields --audit-period "$AUDIT_PERIOD" "$@"

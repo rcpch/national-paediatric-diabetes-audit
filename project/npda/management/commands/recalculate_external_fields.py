@@ -185,6 +185,44 @@ def _is_value(value) -> bool:
     return value is not None and not isinstance(value, ValidationError)
 
 
+# The fields each group fills in
+GROUP_FIELDS = {
+    "location": ("location_bng", "location_wgs84"),
+    "imd": ("index_of_multiple_deprivation_quintile",),
+    "gp_practice": ("gp_practice_ods_code", "gp_practice_postcode"),
+    "height": ("height_centile", "height_sds"),
+    "weight": ("weight_centile", "weight_sds"),
+    "bmi": ("bmi", "bmi_centile", "bmi_sds"),
+}
+
+CHAR_FIELDS = {"gp_practice_ods_code", "gp_practice_postcode"}
+
+
+def _is_missing(value) -> bool:
+    return value is None or value == ""
+
+
+def _missing_q(field_name) -> Q:
+    q = Q(**{f"{field_name}__isnull": True})
+    if field_name in CHAR_FIELDS:
+        q |= Q(**{field_name: ""})
+    return q
+
+
+def fields_to_fill(obj, group: str, rebuild: bool, sex_known: bool = True):
+    """
+    The fields of a group this run should write: all of them in a rebuild,
+    otherwise only those that are missing, so populated values are kept.
+    A BMI centile needs a known sex, but the BMI itself does not.
+    """
+    fields = GROUP_FIELDS[group]
+    if group == "bmi" and not sex_known:
+        fields = ("bmi",)
+    if rebuild:
+        return fields
+    return tuple(name for name in fields if _is_missing(getattr(obj, name)))
+
+
 STATUSES = ("updated", "unchanged", "failed", "changed", "errors")
 
 
@@ -430,33 +468,50 @@ class Command(BaseCommand):
         self,
         model: type[Model],
         obj,
-        guard: Q,
-        new_values: dict,
+        input_guard: Q,
+        values: dict,
+        fields: tuple[str, ...],
         counts: Counts,
         group: str,
-        complete: bool = True,
-    ) -> bool:
+    ) -> list[str]:
         """
-        Saves new_values if they differ from what is on obj, and returns whether
-        it did. guard must match the inputs the lookup used (and, when filling
-        in missing values, that they are still missing), so a record edited
-        while the lookup ran is left alone rather than overwritten.
+        Saves the values for the given fields, and returns the fields saved.
 
-        An incomplete result (e.g. a BMI without its centile) is saved but
-        counted as failed, so a rerun picks it up.
+        Null and invalid values are never written, so a failed or partial
+        lookup keeps what is already there. A partial result (e.g. a centile
+        without its SDS) saves what it has but counts as failed, so a rerun
+        picks it up.
+
+        input_guard must match the inputs the lookup used, and when filling in
+        missing values each field written must still be missing, so a record
+        edited while the lookup ran is left alone rather than overwritten.
         """
-        if all(getattr(obj, key) == value for key, value in new_values.items()):
+        new_values = {
+            name: values.get(name) for name in fields if _is_value(values.get(name))
+        }
+        complete = len(new_values) == len(fields)
+
+        if not new_values:
+            counts.add(group, "failed")
+            return []
+
+        if all(getattr(obj, name) == value for name, value in new_values.items()):
             counts.add(group, "unchanged" if complete else "failed")
-            return False
+            return []
+
+        guard = input_guard
+        if not self.rebuild:
+            for name in new_values:
+                guard &= _missing_q(name)
 
         # .update() rather than .save() so nothing else on the record changes
         updated = await model.objects.filter(guard, pk=obj.pk).aupdate(**new_values)
         if not updated:
             counts.add(group, "changed")
-            return False
+            return []
 
         counts.add(group, "updated" if complete else "failed")
-        return True
+        return list(new_values)
 
     async def _process_patient(
         self, patient, needed, counts, label, client, england_imd_year
@@ -475,50 +530,16 @@ class Command(BaseCommand):
             )
 
         results = await self._lookup_each(needed, lookup)
-        rebuild = self.rebuild
         same_postcode = Q(postcode=patient.postcode)
-
-        guards = {
-            "location": same_postcode
-            & (
-                Q()
-                if rebuild
-                else Q(location_bng__isnull=True) | Q(location_wgs84__isnull=True)
-            ),
-            "imd": same_postcode
-            & (
-                Q()
-                if rebuild
-                else Q(index_of_multiple_deprivation_quintile__isnull=True)
-            ),
-            # Either is the input to the lookup, and in missing mode one of them
-            # is the missing value, so both must be unchanged
+        input_guards = {
+            "location": same_postcode,
+            "imd": same_postcode,
+            # Either may be the input to the lookup
             "gp_practice": Q(
                 gp_practice_ods_code=patient.gp_practice_ods_code,
                 gp_practice_postcode=patient.gp_practice_postcode,
             ),
         }
-
-        def new_values_for(group, result):
-            if group == "location":
-                if _is_value(result.location_bng) and _is_value(result.location_wgs84):
-                    return {
-                        "location_bng": result.location_bng,
-                        "location_wgs84": result.location_wgs84,
-                    }
-            elif group == "imd":
-                quintile = result.index_of_multiple_deprivation_quintile
-                if _is_value(quintile):
-                    return {"index_of_multiple_deprivation_quintile": quintile}
-            elif group == "gp_practice":
-                if _is_value(result.gp_practice_ods_code) and _is_value(
-                    result.gp_practice_postcode
-                ):
-                    return {
-                        "gp_practice_ods_code": result.gp_practice_ods_code,
-                        "gp_practice_postcode": result.gp_practice_postcode,
-                    }
-            return None
 
         saved = []
         for group in PATIENT_FIELD_GROUPS:
@@ -529,18 +550,33 @@ class Command(BaseCommand):
                 counts.add(group, "errors")
                 self._report_error(label, result, group)
                 continue
-            new_values = new_values_for(group, result)
-            if new_values is None:
-                counts.add(group, "failed")
-            elif await self._save(
-                Patient, patient, guards[group], new_values, counts, group
-            ):
-                saved.extend(new_values)
+            values = {name: getattr(result, name) for name in GROUP_FIELDS[group]}
+            saved += await self._save(
+                Patient,
+                patient,
+                input_guards[group],
+                values,
+                fields_to_fill(patient, group, self.rebuild),
+                counts,
+                group,
+            )
 
         self._report_saved(label, saved)
 
     async def _process_visit(self, visit, needed, counts, label, client):
         patient = visit.patient
+        sex_known = patient.sex in (1, 2)
+        fields = {
+            group: fields_to_fill(visit, group, self.rebuild, sex_known)
+            for group in needed
+        }
+        # Only look up the centiles we will save. When only the BMI itself is
+        # missing it is calculated locally, without calling the API.
+        centiles_needed = {
+            group
+            for group in needed
+            if any(name.endswith(("_centile", "_sds")) for name in fields[group])
+        }
 
         def lookup(groups):
             uses_height = bool(groups & {"height", "bmi"})
@@ -552,10 +588,10 @@ class Command(BaseCommand):
                 height=visit.height if uses_height else None,
                 weight=visit.weight if uses_weight else None,
                 async_client=client,
+                centiles=groups & centiles_needed,
             )
 
         results = await self._lookup_each(needed, lookup)
-        rebuild = self.rebuild
 
         # The inputs every calculation uses
         same_inputs = Q(
@@ -563,25 +599,10 @@ class Command(BaseCommand):
             patient__date_of_birth=patient.date_of_birth,
             patient__sex=patient.sex,
         )
-
-        def missing(*fields):
-            if rebuild:
-                return Q()
-            q = Q()
-            for name in fields:
-                q |= Q(**{f"{name}__isnull": True})
-            return q
-
-        guards = {
-            "height": same_inputs
-            & Q(height=visit.height)
-            & missing("height_centile", "height_sds"),
-            "weight": same_inputs
-            & Q(weight=visit.weight)
-            & missing("weight_centile", "weight_sds"),
-            "bmi": same_inputs
-            & Q(height=visit.height, weight=visit.weight)
-            & missing("bmi", "bmi_centile", "bmi_sds"),
+        input_guards = {
+            "height": same_inputs & Q(height=visit.height),
+            "weight": same_inputs & Q(weight=visit.weight),
+            "bmi": same_inputs & Q(height=visit.height, weight=visit.weight),
         }
 
         saved = []
@@ -594,38 +615,26 @@ class Command(BaseCommand):
                 self._report_error(label, result, group)
                 continue
 
-            complete = True
-            if group in ("height", "weight"):
-                centile_sds = getattr(result, f"{group}_result")
-                new_values = (
-                    {
-                        f"{group}_centile": centile_sds.centile,
-                        f"{group}_sds": centile_sds.sds,
-                    }
-                    if isinstance(centile_sds, CentileAndSDS)
-                    else {}
-                )
-            else:
-                new_values = {}
-                if result.bmi is not None:
-                    new_values["bmi"] = result.bmi
-                if isinstance(result.bmi_result, CentileAndSDS):
-                    new_values["bmi_centile"] = result.bmi_result.centile
-                    new_values["bmi_sds"] = result.bmi_result.sds
-                # A BMI centile can't be calculated without a known sex, but the
-                # BMI itself can. Save what we have (e.g. the BMI if its centile
-                # lookup failed) but count it as failed.
-                sex_known = patient.sex in (1, 2)
-                complete = "bmi" in new_values and (
-                    "bmi_centile" in new_values or not sex_known
-                )
+            centile_sds = getattr(result, f"{group}_result")
+            if not isinstance(centile_sds, CentileAndSDS):
+                centile_sds = CentileAndSDS(None, None)
+            # The API can return a null centile or SDS: _save never writes those
+            values = {
+                f"{group}_centile": centile_sds.centile,
+                f"{group}_sds": centile_sds.sds,
+            }
+            if group == "bmi":
+                values["bmi"] = result.bmi
 
-            if not new_values:
-                counts.add(group, "failed")
-            elif await self._save(
-                Visit, visit, guards[group], new_values, counts, group, complete
-            ):
-                saved.extend(new_values)
+            saved += await self._save(
+                Visit,
+                visit,
+                input_guards[group],
+                values,
+                fields[group],
+                counts,
+                group,
+            )
 
         self._report_saved(label, saved)
 
