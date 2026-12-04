@@ -141,3 +141,99 @@ def test_single_fatal_csv_row_alert_uses_singular_row(
     content = response.content.decode()
     assert "check row 5" in content
     assert "rows 5" not in content
+
+
+def _patient_list_query_count(client, audit_period, pz_code, htmx=False):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    headers = {"HTTP_HX_REQUEST": "true"} if htmx else {}
+    with CaptureQueriesContext(connection) as ctx:
+        response = client.get(
+            reverse(
+                "pdu-patients",
+                kwargs={"audit_period": audit_period.slug, "pz_code": pz_code},
+            ),
+            **headers,
+        )
+    assert response.status_code == HTTPStatus.OK
+    # Ignore silk's own bookkeeping (EXPLAINs, request rows and its randomised
+    # garbage collection) so we only count the view's queries
+    app_queries = [
+        q
+        for q in ctx.captured_queries
+        if "silk_" not in q["sql"]
+        and not q["sql"].startswith(("EXPLAIN", "SAVEPOINT", "RELEASE SAVEPOINT"))
+    ]
+    return len(app_queries), response
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("htmx", [False, True])
+def test_patient_list_query_count_does_not_grow_with_patients(
+    seed_groups_fixture,
+    seed_users_fixture,
+    seed_audit_periods_fixture,
+    client,
+    htmx,
+):
+    user = NPDAUser.objects.filter(organisation_employers__pz_code=GOSH_PZ_CODE).first()
+    audit_period = AuditPeriod.objects.get_default_audit_period()
+    sub = create_submission(audit_period, GOSH_PZ_CODE)
+    client = login_and_verify_user(client, user)
+
+    sub.patients.add(PatientFactory(is_valid=True))
+    # Warm up per-process caches (eg PostGIS spatial_ref_sys lookup)
+    _patient_list_query_count(client, audit_period, GOSH_PZ_CODE, htmx)
+    few, _ = _patient_list_query_count(client, audit_period, GOSH_PZ_CODE, htmx)
+
+    for _ in range(10):
+        sub.patients.add(PatientFactory(is_valid=True))
+    many, _ = _patient_list_query_count(client, audit_period, GOSH_PZ_CODE, htmx)
+
+    assert few == many
+
+
+@pytest.mark.django_db
+def test_patient_list_flags_transfers_and_other_active_submissions(
+    seed_groups_fixture,
+    seed_users_fixture,
+    seed_audit_periods_fixture,
+    client,
+):
+    user = NPDAUser.objects.filter(organisation_employers__pz_code=GOSH_PZ_CODE).first()
+    audit_period = AuditPeriod.objects.get_default_audit_period()
+    sub = create_submission(audit_period, GOSH_PZ_CODE)
+    other_sub = create_submission(audit_period, "PZ086")
+
+    plain = PatientFactory(is_valid=True)
+    sub.patients.add(plain)
+
+    transferring = PatientFactory(is_valid=True)
+    sub.patients.add(transferring)
+    transfer = Transfer.objects.get(patient=transferring)
+    transfer.date_leaving_service = audit_period.start_date + relativedelta(days=2)
+    transfer.reason_leaving_service = 1
+    transfer.save()
+
+    duplicated = PatientFactory(is_valid=True)
+    sub.patients.add(duplicated)
+    other_sub.patients.add(
+        PatientFactory(
+            nhs_number=duplicated.nhs_number,
+            unique_reference_number=duplicated.unique_reference_number,
+        )
+    )
+
+    client = login_and_verify_user(client, user)
+    _, response = _patient_list_query_count(client, audit_period, GOSH_PZ_CODE)
+
+    patients = {p.pk: p for p in response.context["page_obj"]}
+
+    assert not patients[plain.pk].in_transfer
+    assert patients[plain.pk].other_active_submission_pdus == []
+
+    assert patients[transferring.pk].in_transfer
+
+    assert not patients[duplicated.pk].in_transfer
+    assert patients[duplicated.pk].other_active_submission_pdus == ["PZ086"]
