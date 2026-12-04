@@ -180,15 +180,28 @@ def test_patient_list_query_count_does_not_grow_with_patients(
     user = NPDAUser.objects.filter(organisation_employers__pz_code=GOSH_PZ_CODE).first()
     audit_period = AuditPeriod.objects.get_default_audit_period()
     sub = create_submission(audit_period, GOSH_PZ_CODE)
+    other_sub = create_submission(audit_period, "PZ086")
     client = login_and_verify_user(client, user)
 
-    sub.patients.add(PatientFactory(is_valid=True))
+    def add_patient(also_in_other_pdu):
+        patient = PatientFactory(is_valid=True)
+        sub.patients.add(patient)
+        if also_in_other_pdu:
+            # Exercise the "part of another active submission" tooltip too
+            other_sub.patients.add(
+                PatientFactory(
+                    nhs_number=patient.nhs_number,
+                    unique_reference_number=patient.unique_reference_number,
+                )
+            )
+
+    add_patient(also_in_other_pdu=True)
     # Warm up per-process caches (eg PostGIS spatial_ref_sys lookup)
     _patient_list_query_count(client, audit_period, GOSH_PZ_CODE, htmx)
     few, _ = _patient_list_query_count(client, audit_period, GOSH_PZ_CODE, htmx)
 
-    for _ in range(10):
-        sub.patients.add(PatientFactory(is_valid=True))
+    for i in range(10):
+        add_patient(also_in_other_pdu=i % 2 == 0)
     many, _ = _patient_list_query_count(client, audit_period, GOSH_PZ_CODE, htmx)
 
     assert few == many
