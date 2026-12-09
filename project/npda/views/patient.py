@@ -18,9 +18,11 @@ from django.db.models import (
     Count,
     Exists,
     F,
+    FloatField,
     Max,
     OuterRef,
     Q,
+    Value,
     When,
 )
 from django.forms import BaseForm
@@ -163,9 +165,16 @@ class PatientListView(
             ),
             last_upload_date=Max("submissions__submission_date"),
             most_recent_visit_date=Max("visit__visit_date"),
-            distance_from_lead_organisation=Distance(
-                "location_wgs84",
-                self.pdu.lead_organisation_geocoordinates,
+            # PDUs created manually (eg in the admin) may have no
+            # geocoordinates, which Distance cannot accept - annotate NULL
+            # instead so the column can still be sorted on and renders as "-"
+            distance_from_lead_organisation=(
+                Distance(
+                    "location_wgs84",
+                    self.pdu.lead_organisation_geocoordinates,
+                )
+                if self.pdu.lead_organisation_geocoordinates
+                else Value(None, output_field=FloatField())
             ),
         )
 

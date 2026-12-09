@@ -112,6 +112,40 @@ def test_fatal_csv_rows_flagged_in_patient_list_context(
 
 
 @pytest.mark.django_db
+def test_patient_list_renders_when_pdu_has_no_geocoordinates(
+    seed_groups_fixture,
+    seed_users_fixture,
+    seed_audit_periods_fixture,
+    client,
+):
+    """A PDU with no lead organisation geocoordinates (eg created manually in
+    the admin) must not crash the patient list."""
+    user = NPDAUser.objects.filter(organisation_employers__pz_code=GOSH_PZ_CODE).first()
+
+    audit_period = AuditPeriod.objects.get_default_audit_period()
+    sub = create_submission(audit_period, GOSH_PZ_CODE)
+    sub.patients.add(PatientFactory(is_valid=True))
+
+    pdu = user.organisation_employers.first()
+    pdu.lead_organisation_geocoordinates = None
+    pdu.save()
+
+    client = login_and_verify_user(client, user)
+
+    url = reverse(
+        "pdu-patients",
+        kwargs={"audit_period": audit_period.slug, "pz_code": GOSH_PZ_CODE},
+    )
+
+    response = client.get(url)
+    assert response.status_code == HTTPStatus.OK
+
+    # Sorting by the (NULL) distance annotation must also work
+    response = client.get(url, data={"sort_by": "distance_from_lead_organisation"})
+    assert response.status_code == HTTPStatus.OK
+
+
+@pytest.mark.django_db
 def test_single_fatal_csv_row_alert_uses_singular_row(
     seed_groups_fixture,
     seed_users_fixture,
