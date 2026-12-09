@@ -27,7 +27,7 @@ from django.db.models import (
 )
 from django.forms import BaseForm
 from django.http import HttpResponse
-from django.shortcuts import get_object_or_404, redirect, render
+from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
 from django.utils import timezone
 from django.views.generic import CreateView, DeleteView, ListView, UpdateView
@@ -41,6 +41,7 @@ from project.npda.general_functions import (
     visit_falls_within_audit_period_Q_object,
 )
 from project.npda.models import NPDAUser, Patient, Submission
+from project.npda.models.patientsubmission import PatientSubmission
 from project.npda.models.transfer import Transfer
 
 # RCPCH imports
@@ -257,6 +258,8 @@ class PatientListView(
                     patient.most_recent_visit_date
                 )
 
+        self.annotate_page_with_transfers_and_duplicates(context["page_obj"])
+
         seen_first_error = False
         seen_first_valid = False
         seen_first_valid_incomplete_full_year = False
@@ -287,16 +290,74 @@ class PatientListView(
 
         return context
 
+    def annotate_page_with_transfers_and_duplicates(self, page_patients):
+        """
+        Set, for every patient on the page:
+          - in_transfer: they left this PDU during the audit period
+          - other_active_submission_pdus: other PDUs with an active submission
+            for this audit period containing the same NHS number / URN
+
+        Done in two queries for the whole page rather than calling the
+        per-instance Patient methods from the template, which ran several
+        queries per row.
+        """
+        patients = list(page_patients)
+        if not patients:
+            return
+
+        audit_range = (self.audit_period.start_date, self.audit_period.end_date)
+
+        transferring_patient_ids = set(
+            Transfer.objects.filter(
+                patient__in=patients,
+                date_leaving_service__range=audit_range,
+            ).values_list("patient_id", flat=True)
+        )
+
+        nhs_numbers = {p.nhs_number for p in patients if p.nhs_number}
+        urns = {
+            p.unique_reference_number for p in patients if p.unique_reference_number
+        }
+
+        other_pdus_by_identifier = {}
+        matches = (
+            ()
+            if not (nhs_numbers or urns)
+            else (
+                PatientSubmission.objects.filter(
+                    Q(patient__nhs_number__in=nhs_numbers)
+                    | Q(patient__unique_reference_number__in=urns),
+                    submission__audit_period=self.audit_period,
+                    submission__submission_active=True,
+                )
+                .exclude(submission__paediatric_diabetes_unit=self.pdu)
+                .values_list(
+                    "patient__nhs_number",
+                    "patient__unique_reference_number",
+                    "submission__paediatric_diabetes_unit__pz_code",
+                )
+                .distinct()
+            )
+        )
+        # Match on the (NHS number, URN) pair, as Patient's own methods do.
+        for nhs, urn, pz_code in matches:
+            other_pdus_by_identifier.setdefault((nhs, urn), []).append(pz_code)
+
+        for patient in patients:
+            patient.in_transfer = patient.pk in transferring_patient_ids
+            patient.other_active_submission_pdus = sorted(
+                other_pdus_by_identifier.get(
+                    (patient.nhs_number, patient.unique_reference_number), []
+                )
+            )
+
     def get(self, request, *args: str, **kwargs) -> HttpResponse:
         response = super().get(request, *args, **kwargs)
 
         if request.htmx:
-            htmx_response = render(
-                request,
-                "partials/patient_table.html",
-                context=self.get_context_data(),
-            )
-            return htmx_response
+            # Reuse the context already built by ListView.get rather than
+            # building it (and running all its queries) a second time.
+            response.template_name = "partials/patient_table.html"
 
         return response
 
