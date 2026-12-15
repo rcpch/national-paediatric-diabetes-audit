@@ -54,7 +54,7 @@ Some of the features such as [Keys](https://zensical.org/docs/) come from extens
 
 ## Pull requests (no commit rights)
 
-If you are not a member of the RCPCH Developer team, you many not have commit rights to the documentation repository, so to publish your changes you will need to submit a pull request. This is a standard GitHub process, but if you are not familiar with it, here are the steps:
+If you are not a member of the RCPCH Developer team, you may not have commit rights to the documentation repository, so to publish your changes you will need to submit a pull request. This is a standard GitHub process, but if you are not familiar with it, here are the steps:
 
 * Push your changes to a branch on **your** fork of the repository.
 * The branch should ideally be name according to the feature or fix it includes.
