@@ -62,15 +62,17 @@
                 <p>
                   You will have to enter all patient data again including demographic data (stated gender, ethnic category etc).
                 </p>
-                <hr />
-                <form action="{% data_url 'pdu-submissions' %}" method="POST">
-                  {% csrf_token %}
-                  <input type="hidden" name="submit-data" value="start-questionnaire-submission" />
-                  <input type="submit" class="btn btn-info w-full" value="Copy patients and start" />
-                </form>
-                <p>
-                  Demographic data for patients will be copied from the previous audit year unless they have left service or died.
-                </p>
+                {% if can_start_questionnaire %}
+                  <hr />
+                  <form action="{% data_url 'pdu-submissions' %}" method="POST">
+                    {% csrf_token %}
+                    <input type="hidden" name="submit-data" value="start-questionnaire-submission" />
+                    <input type="submit" class="btn btn-info w-full" value="Copy patients and start" />
+                  </form>
+                  <p>
+                    Demographic data for patients will be copied from the previous audit year unless they have left service or died.
+                  </p>
+                {% endif %}
               {% else %}
                   <a href="{% data_url 'pdu-patient-add' %}"
                     class="btn btn-info {% if not perms.npda.can_submit_csv %}btn-disabled{% endif %}">Start</a>

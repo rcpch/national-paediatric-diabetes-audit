@@ -350,6 +350,11 @@ class SubmissionsListView(
             return download_xlsx(request, submission.id)
 
         if button_name == "start-questionnaire-submission":
+            if not self.audit_period.can_start_questionnaire(request.user):
+                raise PermissionDenied(
+                    "You cannot start a questionnaire for this audit period."
+                )
+
             previous_audit_period = self.audit_period.previous_audit_period()
 
             next_submission = Submission.objects.get_submission_for_request(

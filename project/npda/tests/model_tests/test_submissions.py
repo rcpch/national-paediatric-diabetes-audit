@@ -23,10 +23,18 @@ from django.apps import apps
 from django.urls import reverse
 from django.utils import timezone
 
+from project.constants.user import AUDIT_CENTRE_EDITOR, AUDIT_CENTRE_READER
 from project.npda.general_functions import audit_period
 
 # NPDA imports
-from project.npda.models import AuditPeriod, NPDAUser, Submission, Transfer
+from project.npda.models import (
+    AuditPeriod,
+    NPDAUser,
+    Patient,
+    PatientSubmission,
+    Submission,
+    Transfer,
+)
 from project.npda.tests.factories import PaediatricsDiabetesUnitFactory, PatientFactory
 from project.npda.tests.utils import login_and_verify_user
 
@@ -237,21 +245,70 @@ def test_npda_user_can_submit_same_patient_twice_within_the_same_submission_in_d
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "action", ["delete-data", "switch-to-questionnaire", "switch-to-csv"]
+)
+def test_reader_cannot_change_submission(
+    action, seed_groups_fixture, seed_users_fixture, seed_audit_periods_fixture, client
+):
+    reader = NPDAUser.objects.filter(
+        organisation_employers__pz_code=ALDER_HEY_PZ_CODE, role=AUDIT_CENTRE_READER
+    ).first()
+    assert reader.has_perm("npda.view_submission")
+    client = login_and_verify_user(client, reader)
+    period = AuditPeriod.objects.get_default_audit_period()
+    submission = Submission.objects.create(
+        paediatric_diabetes_unit=PaediatricsDiabetesUnitFactory(
+            pz_code=ALDER_HEY_PZ_CODE
+        ),
+        audit_period=period,
+        audit_year=period.audit_year(),
+        submission_date=period.start_date,
+        submission_by=reader,
+        submission_active=False,
+    )
+    url = reverse(
+        "pdu-submissions",
+        kwargs={"audit_period": period.slug, "pz_code": ALDER_HEY_PZ_CODE},
+    )
+    before = Submission.objects.values().get(pk=submission.pk)
+    response = client.post(url, data={"submit-data": action, "audit_id": submission.pk})
+    assert response.status_code == 403
+    assert Submission.objects.values().get(pk=submission.pk) == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "role, is_open, allowed",
+    [
+        (AUDIT_CENTRE_EDITOR, True, True),
+        (AUDIT_CENTRE_EDITOR, False, False),
+        (AUDIT_CENTRE_READER, True, False),
+        (AUDIT_CENTRE_READER, False, False),
+    ],
+)
 def test_patients_copied_from_previous_questionnaire_submission(
+    role,
+    is_open,
+    allowed,
     seed_groups_fixture,
     seed_users_fixture,
     seed_audit_periods_fixture,
     client,
 ):
     ah_user = NPDAUser.objects.filter(
-        organisation_employers__pz_code=ALDER_HEY_PZ_CODE
+        organisation_employers__pz_code=ALDER_HEY_PZ_CODE, role=role
     ).first()
 
+    assert ah_user.has_perm("npda.view_submission")
     client = login_and_verify_user(client, ah_user)
 
     pdu = PaediatricsDiabetesUnitFactory(pz_code=ALDER_HEY_PZ_CODE)
 
     next_audit_period = AuditPeriod.objects.get(start_date__year=2025)
+    next_audit_period.is_open = is_open
+    next_audit_period.is_visible = True
+    next_audit_period.save()
     previous_audit_period = next_audit_period.previous_audit_period()
 
     previous_submission = Submission.objects.create(
@@ -294,7 +351,26 @@ def test_patients_copied_from_previous_questionnaire_submission(
         kwargs={"audit_period": next_audit_period.slug, "pz_code": ALDER_HEY_PZ_CODE},
     )
 
+    page = client.get(
+        reverse(
+            "pdu-patients",
+            kwargs={
+                "audit_period": next_audit_period.slug,
+                "pz_code": ALDER_HEY_PZ_CODE,
+            },
+        )
+    )
+    assert page.status_code == 200
+    assert (b"Copy patients and start" in page.content) is allowed
+
+    models = (Submission, Patient, Transfer, PatientSubmission)
+    before = [model.objects.count() for model in models]
     response = client.post(url, data={"submit-data": "start-questionnaire-submission"})
+
+    if not allowed:
+        assert response.status_code == 403
+        assert [model.objects.count() for model in models] == before
+        return
 
     assert response.status_code == 302
 

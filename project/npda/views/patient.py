@@ -230,6 +230,9 @@ class PatientListView(
 
         context["submission"] = submission
         context["last_submission"] = last_submission
+        context["can_start_questionnaire"] = self.audit_period.can_start_questionnaire(
+            self.request.user
+        )
         context["fatal_error_csv_rows"] = fatal_error_csv_rows
         context["submission_valid_count"] = (
             context["paginator"].count - submission_error_count
