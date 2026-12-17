@@ -1,0 +1,7 @@
+{% with reason=submission_notice|default:role_reason %}
+  <div title="{{ reason }}">
+    <button type="button" disabled class="btn btn-disabled w-full"
+            aria-describedby="{% if submission_notice %}submission-notice{% else %}{{ reason_id }}{% endif %}">{{ label }}</button>
+  </div>
+  {% if not submission_notice %}<p id="{{ reason_id }}">{{ reason }}</p>{% endif %}
+{% endwith %}

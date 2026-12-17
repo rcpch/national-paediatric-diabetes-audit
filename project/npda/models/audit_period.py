@@ -85,6 +85,11 @@ class AuditPeriod(models.Model):
     def display_name(self):
         return f"{self.start_date.year} - {self.end_date.year}"
 
+    def can_start_questionnaire(self, user):
+        return self.is_allowed_to_edit(user) and user.has_perms(
+            ("npda.can_submit_csv", "npda.add_patient")
+        )
+
     def is_allowed_to_edit(self, user):
         return (
             user and user.has_perm("npda.can_edit_closed_audit_periods")
