@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 from enum import Enum
 
 import pandas as pd
+from django.contrib.auth.decorators import permission_required
+from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.db.models import QuerySet
 
 # Django imports
@@ -281,10 +283,11 @@ def calculate_queryset(
 class PatientReportView(
     LoginAndOTPRequiredMixin,
     PDUPermissionMixin,
+    PermissionRequiredMixin,
     ListView,
 ):
     # Perms
-    permission_denied_message = "You must be logged in to view this page."
+    permission_required = "npda.view_patient"
 
     # Context
     model = Patient
@@ -580,6 +583,9 @@ def measure_status(complete: bool | None) -> str:
 
 
 @login_and_otp_required()
+@permission_required(
+    ("npda.view_patient", "npda.can_download_csv"), raise_exception=True
+)
 @check_data_permissions()
 def download_patient_report(request, audit_period, pdu):
     contents = io.BytesIO()
