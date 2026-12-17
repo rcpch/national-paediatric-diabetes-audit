@@ -76,6 +76,13 @@ LOCAL_DEV_BYPASS_2FA_AND_CAPTCHA = (
     os.getenv("LOCAL_DEV_BYPASS_2FA_AND_CAPTCHA", "False") == "True"
 )
 if LOCAL_DEV_BYPASS_2FA_AND_CAPTCHA:
+    # Azure Container Apps supplies CONTAINER_APP_NAME even if DEBUG was
+    # accidentally copied from a local development environment.
+    if not DEBUG or "CONTAINER_APP_NAME" in os.environ:
+        raise ImproperlyConfigured(
+            "LOCAL_DEV_BYPASS_2FA_AND_CAPTCHA requires DEBUG=True and is "
+            "not permitted in Azure Container Apps."
+        )
     # Allows typing 'PASSED' to validate the captcha
     # NB this is a django-simple-captcha setting so it is not unused!
     CAPTCHA_TEST_MODE = True
