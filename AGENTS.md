@@ -2,6 +2,8 @@
 
 Guidance for AI coding agents (and humans) working in this repository.
 
+Read the [product specifications](spec/README.md) before changing behaviour. For templates, forms and controls, follow the [interface guidance](spec/interface.md).
+
 ---
 
 ## Running tests
