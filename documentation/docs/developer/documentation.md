@@ -101,3 +101,7 @@ zensical serve
 ```
 
 `mkdocs.yml` lives at the root of the project, so Zensical auto-discovers it. Run the command from the root of the project.
+
+## Publishing and retrying GitHub Pages
+
+The **Documentation** workflow builds the site on pull requests that change its inputs and publishes from `live`. If publication fails, open the latest relevant run and choose **Re-run failed jobs** to reuse the site artefact. If the artefact is missing or more than seven days old, choose **Run workflow** on `live` to rebuild the current site. Neither operation runs the Azure deployment.

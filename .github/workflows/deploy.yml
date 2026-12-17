@@ -4,11 +4,14 @@ on:
   push:
     branches:
       - live
+    paths-ignore:
+      - 'documentation/docs/**'
+      - 'mkdocs.yml'
+      - '.github/workflows/docs.yml'
 
 permissions:
   id-token: write
   contents: read
-  pages: write
 
 jobs:
   build-and-deploy:
@@ -17,10 +20,11 @@ jobs:
       - name: "Checkout GitHub Action"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # full history so git-revision-date-localized shows true last-update dates
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: "Login via Azure CLI"
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -33,15 +37,3 @@ jobs:
           AZURE_LIVE_APP_NAME: ${{ secrets.AZURE_LIVE_APP_NAME }}
           AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
         run: s/ci
-
-      - name: Setup GitHub Pages
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
-
-      - name: Upload docs artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
-        with:
-          path: "staticdocs"
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
