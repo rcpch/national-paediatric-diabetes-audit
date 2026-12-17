@@ -22,14 +22,20 @@
         <div id="patient_table">{% include 'partials/patient_table.html' %}</div>
       {% else %}
         <div class="flex w-full justify-center mt-5 mb-5">
-          <div class="alert alert-info w-2/5 text-white" role="alert">
+          <div class="alert alert-info w-full text-white" role="alert">
             <i class="fa-solid fa-info"></i>
+            <div>
             We don't have any data from {{ pdu.lead_organisation_name }} ({{ pdu.pz_code }}) for {{ audit_period.display_name }}.
             <br />
-            Choose from the input methods below. You can't change after you add data.
+            {% if submission_notice %}
+              <span id="submission-notice">{{ submission_notice }}</span>
+            {% else %}
+              Choose from the input methods below. You can't change after you add data.
+            {% endif %}
+            </div>
           </div>
         </div>
-        <div class="flex w-full justify-center">
+        <div class="flex flex-wrap w-full justify-center">
           <div class="card bg-base-100 w-96 shadow-xl">
             <div class="card-body flex-none">
               <h2 class="card-title">Upload CSV file</h2>
@@ -43,8 +49,11 @@
               <p>
                 We recommend this method if you already have a system that can export in that format or are building one.
               </p>
-              <a href="{% data_url 'pdu-upload-csv' %}"
-                class="btn btn-info {% if not perms.npda.can_submit_csv %}btn-disabled{% endif %}">Upload CSV</a>
+              {% if upload_allowed %}
+                <a href="{% data_url 'pdu-upload-csv' %}" class="btn btn-info">Upload CSV</a>
+              {% else %}
+                {% include 'partials/unavailable_action.html' with label='Upload CSV' reason_id='upload-reason' role_reason='Your role does not allow CSV uploads.' %}
+              {% endif %}
             </div>
           </div>
           <div class="divider divider-horizontal">OR</div>
@@ -55,27 +64,27 @@
               <p>
                 Use this method if you don't have an electronic patient record or you can't export from it in our CSV format.
               </p>
+              {% if start_allowed %}
+                <a href="{% data_url 'pdu-patient-add' %}" class="btn btn-info">{% if last_submission %}Start from scratch{% else %}Start{% endif %}</a>
+              {% else %}
+                {% include 'partials/unavailable_action.html' with label=last_submission|yesno:'Start from scratch,Start' reason_id='start-reason' role_reason='Your role does not allow you to add patients.' %}
+              {% endif %}
               {% if last_submission %}
                 <hr />
-                <a href="{% data_url 'pdu-patient-add' %}"
-                    class="btn btn-info">Start from scratch</a>
                 <p>
                   You will have to enter all patient data again including demographic data (stated gender, ethnic category etc).
                 </p>
-                {% if can_start_questionnaire %}
-                  <hr />
+                <hr />
+                {% if copy_allowed %}
                   <form action="{% data_url 'pdu-submissions' %}" method="POST">
                     {% csrf_token %}
                     <input type="hidden" name="submit-data" value="start-questionnaire-submission" />
                     <input type="submit" class="btn btn-info w-full" value="Copy patients and start" />
                   </form>
-                  <p>
-                    Demographic data for patients will be copied from the previous audit year unless they have left service or died.
-                  </p>
+                {% else %}
+                  {% include 'partials/unavailable_action.html' with label='Copy patients and start' reason_id='copy-reason' role_reason='Your role does not allow you to copy patients.' %}
                 {% endif %}
-              {% else %}
-                  <a href="{% data_url 'pdu-patient-add' %}"
-                    class="btn btn-info {% if not perms.npda.can_submit_csv %}btn-disabled{% endif %}">Start</a>
+                <p>Demographic data for patients will be copied from the previous audit year unless they have left service or died.</p>
               {% endif %}
             </div>
           </div>

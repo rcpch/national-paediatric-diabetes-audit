@@ -17,6 +17,7 @@ from datetime import date, timedelta
 
 # Python imports
 import pytest
+from bs4 import BeautifulSoup
 from django.apps import apps
 
 # 3rd party imports
@@ -361,7 +362,19 @@ def test_patients_copied_from_previous_questionnaire_submission(
         )
     )
     assert page.status_code == 200
-    assert (b"Copy patients and start" in page.content) is allowed
+    html = BeautifulSoup(page.content, "html.parser")
+    labels = ["Upload CSV", "Start from scratch", "Copy patients and start"]
+    if allowed:
+        for label in labels[:2]:
+            assert html.find("a", string=label, href=True)
+        assert html.find("input", value=labels[2], disabled=False)
+    else:
+        for label in labels:
+            button = html.find("button", string=label, disabled=True)
+            assert button and not html.find("a", string=label)
+            description = html.find(id=button["aria-describedby"]).get_text(strip=True)
+            assert ("Your role" if is_open else "period is closed") in description
+            assert button.parent["title"] == description
 
     models = (Submission, Patient, Transfer, PatientSubmission)
     before = [model.objects.count() for model in models]

@@ -230,9 +230,22 @@ class PatientListView(
 
         context["submission"] = submission
         context["last_submission"] = last_submission
-        context["can_start_questionnaire"] = self.audit_period.can_start_questionnaire(
-            self.request.user
-        )
+        if not submission:
+            user = self.request.user
+            editable = self.audit_period.is_allowed_to_edit(user)
+            closed = "You cannot enter data because this audit period is closed."
+            restricted = "Your role does not allow you to submit data."
+            if not editable:
+                context["submission_notice"] = closed
+            elif not user.has_perm("npda.can_submit_csv") and not user.has_perm(
+                "npda.add_patient"
+            ):
+                context["submission_notice"] = restricted
+            context["upload_allowed"] = editable and user.has_perm(
+                "npda.can_submit_csv"
+            )
+            context["start_allowed"] = editable and user.has_perm("npda.add_patient")
+            context["copy_allowed"] = self.audit_period.can_start_questionnaire(user)
         context["fatal_error_csv_rows"] = fatal_error_csv_rows
         context["submission_valid_count"] = (
             context["paginator"].count - submission_error_count
