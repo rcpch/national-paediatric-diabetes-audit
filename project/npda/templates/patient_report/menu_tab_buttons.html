@@ -16,11 +16,15 @@
       </button>
     {% endfor %}
   </div>
-  <button name="submit-data"
-    type="submit"
-    class="btn bg-rcpch_lightest_grey"
-    onclick="patient_report_modal.showModal()">
-    <i class="fa-solid fa-download"></i>
-    Download all as Excel
-  </button>
+  {% if perms.npda.can_download_csv %}
+    <button type="button" class="btn bg-rcpch_lightest_grey"
+      onclick="patient_report_modal.showModal()">
+      <i class="fa-solid fa-download"></i>
+      Download all as Excel
+    </button>
+  {% else %}
+    <div>
+      {% include 'partials/unavailable_action.html' with label='Download all as Excel' reason_id='report-download-reason' role_reason='Your role allows you to view this report but not to download it.' %}
+    </div>
+  {% endif %}
 </div>
