@@ -4,7 +4,12 @@ staticdocs
 staticfiles
 logs/npda.log
 npda.log.*
-media/submissions/csv/*
+
+# Local exports and private workspaces. Only commit synthetic CSV fixtures.
+*.[cC][sS][vV]
+!/project/npda/dummy_sheets/*.csv
+/.private/
+/worktrees/
 
 __pycache__
 .DS_Store
