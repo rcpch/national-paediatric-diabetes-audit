@@ -13,6 +13,7 @@ import plotly.graph_objects as go
 
 # Django imports
 from django.apps import apps
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.core.exceptions import PermissionDenied
@@ -539,7 +540,15 @@ def upload_csv(request, audit_period, pdu):
         if not has_perm:
             raise PermissionDenied("You do not have permission to upload CSV files.")
 
-        user_csv = request.FILES["csv_upload"]
+        user_csv = request.FILES.get("csv_upload")
+        if user_csv is None:
+            return upload_error("Choose a CSV file to upload.")
+        if not user_csv.size:
+            return upload_error("The CSV file is empty. Choose a file containing data.")
+        if user_csv.size > settings.MAX_CSV_UPLOAD_SIZE:
+            return upload_error(
+                f"The CSV file is too large. The maximum size is {settings.MAX_CSV_UPLOAD_SIZE:,} bytes."
+            )
         user_csv_filename = user_csv.name
         # We are eventually storing the CSV file as a BinaryField so have to hold it in memory
         user_csv_bytes = user_csv.read()

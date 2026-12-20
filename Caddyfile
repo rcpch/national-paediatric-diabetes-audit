@@ -9,6 +9,10 @@
     tls {$TLS_SOURCE}
 
     # DJANGO
+    # Allow 1 MiB for multipart form data above the default CSV limit.
+    request_body /period/*/pdu/*/upload_csv {
+        max_size {$MAX_CSV_REQUEST_SIZE:22020096}
+    }
     reverse_proxy http://django:8008
 
     # Zensical static files are served from a /docs path

@@ -115,6 +115,12 @@ if DEBUG is True:
 
 INSTANCE_LABEL = os.getenv("INSTANCE_LABEL")
 
+MAX_CSV_UPLOAD_SIZE = int(os.getenv("MAX_CSV_UPLOAD_SIZE", 20 * 1024 * 1024))
+if MAX_CSV_UPLOAD_SIZE <= 0:
+    raise ImproperlyConfigured(
+        "MAX_CSV_UPLOAD_SIZE must be a positive number of bytes."
+    )
+
 # GENERAL CAPTCHA SETTINGS
 CAPTCHA_IMAGE_SIZE = (200, 50)
 CAPTCHA_FONT_SIZE = 40

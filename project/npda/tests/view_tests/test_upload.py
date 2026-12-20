@@ -1,15 +1,65 @@
 import os
+from unittest.mock import patch
 
 import pytest
+from django.contrib.messages import get_messages
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.urls import reverse
 
 from project.npda.models.audit_period import AuditPeriod
 from project.npda.models.npda_user import NPDAUser
+from project.npda.models.submission import Submission
 from project.npda.tests.model_tests.test_submissions import ALDER_HEY_PZ_CODE
 from project.npda.tests.UserDataClasses import test_user_audit_centre_coordinator_data
 from project.npda.tests.utils import login_and_verify_user
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "content, message",
+    [
+        (None, "Choose a CSV file"),
+        (b"", "file is empty"),
+        (b"12345", "maximum size is 4 bytes"),
+        (b"1234", "Invalid CSV format"),
+    ],
+)
+def test_csv_upload_size(
+    seed_groups_fixture,
+    seed_users_fixture,
+    seed_audit_periods_fixture,
+    client,
+    settings,
+    content,
+    message,
+):
+    settings.MAX_CSV_UPLOAD_SIZE = 4
+    user = NPDAUser.objects.filter(
+        organisation_employers__pz_code=ALDER_HEY_PZ_CODE,
+        role=test_user_audit_centre_coordinator_data.role,
+    ).first()
+    client = login_and_verify_user(client, user)
+    url = reverse(
+        "pdu-upload-csv",
+        kwargs={
+            "pz_code": ALDER_HEY_PZ_CODE,
+            "audit_period": AuditPeriod.objects.get_default_audit_period().slug,
+        },
+    )
+    data = {}
+    if content is not None:
+        data["csv_upload"] = SimpleUploadedFile("test.csv", content)
+    before = Submission.objects.count()
+    with patch(
+        "project.npda.views.submissions.csv_parse", side_effect=ValueError("test")
+    ) as parse:
+        response = client.post(url, data)
+    assert response.status_code == 302
+    assert response.url == url
+    assert any(message in str(m) for m in get_messages(response.wsgi_request))
+    assert parse.call_count == (1 if content == b"1234" else 0)
+    assert Submission.objects.count() == before
 
 
 @pytest.mark.django_db
