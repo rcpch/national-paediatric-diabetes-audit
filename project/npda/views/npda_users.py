@@ -438,12 +438,14 @@ class NPDAUserUpdateView(
     def post(self, request: HttpRequest, *args: str, **kwargs) -> HttpResponse:
         """
         Override POST method to resend email if recipient create account token has expired
-        TODO: Only Superusers or Coordinators can do this. Also the HTMX post request
+        Also the HTMX post request
         to update the employers list is handled here. The HTMX post request is not
         handled in the form_valid method as it is not a form submission.
         """
         if "resend_email" in request.POST:
-            npda_user = NPDAUser.objects.get(pk=self.kwargs["pk"])
+            if not request.user.has_perm("npda.change_npdauser"):
+                raise PermissionDenied()
+            npda_user = self.get_object()
             subject = "Password Reset Requested"
             email = construct_confirm_email(request=request, user=npda_user)
 
