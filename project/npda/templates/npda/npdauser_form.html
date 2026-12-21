@@ -122,9 +122,13 @@
         {% if not npda_user.email_confirmed %}
           <button value="Submit"
                   name="resend_email"
-                  class="bg-rcpch_light_blue text-white font-semibold hover:text-white py-2 px-3 mt-20 border border-rcpch_light_blue hover:bg-rcpch_strong_blue hover:border-rcpch_strong_blue {% if not perms.npda.change_npdauser %}disabled{% endif %}">
+                  {% if not perms.npda.change_npdauser %}disabled aria-describedby="resend-reason"{% endif %}
+                  class="font-semibold py-2 px-3 mt-20 border mb-5 {% if perms.npda.change_npdauser %}bg-rcpch_light_blue text-white border-rcpch_light_blue hover:bg-rcpch_strong_blue hover:border-rcpch_strong_blue{% else %}bg-gray-200 text-gray-700 border-gray-300{% endif %}">
             Resend Confirmation Email
           </button>
+          {% if not perms.npda.change_npdauser %}
+            <p id="resend-reason">Your role does not allow you to resend confirmation emails.</p>
+          {% endif %}
         {% endif %}
         <button name="deactivate"
                 type="button"

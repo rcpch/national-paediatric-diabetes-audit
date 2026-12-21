@@ -22,7 +22,7 @@ def construct_confirm_email(request, user):
         "uid": urlsafe_base64_encode(force_bytes(user.pk)),
         "user": user,
         "token": default_token_generator.make_token(user),
-        "protocol": "http",
+        "protocol": "https",
     }
     email = render_to_string(email_template_name, c)
 
@@ -50,7 +50,7 @@ def construct_transfer_npda_site_email(
     c = {
         "domain": get_current_site(request),
         "site_name": "National Paediatric Diabetes Audit",
-        "protocol": "http",
+        "protocol": "https",
         "target_organisation": target_organisation,
         "origin_organisation": origin_organisation,
     }
@@ -64,7 +64,7 @@ def construct_transfer_npda_site_outcome_email(request, target_organisation, out
     c = {
         "domain": get_current_site(request),
         "site_name": "National Paediatric Diabetes Audit",
-        "protocol": "http",
+        "protocol": "https",
         "target_organisation": target_organisation,
         "outcome": outcome,
     }
