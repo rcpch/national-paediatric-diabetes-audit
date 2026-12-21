@@ -5,6 +5,7 @@ import logging
 from django.conf import settings
 from django.contrib.auth.mixins import AccessMixin
 from django.core.exceptions import PermissionDenied
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 
@@ -55,6 +56,8 @@ class LoginAndOTPRequiredMixin(AccessMixin):
 
 
 class PDUPermissionMixin(AccessMixin):
+    historical_patient = False
+
     def data_reverse(self, viewname, kwargs=None):
         if kwargs is None:
             kwargs = {}
@@ -72,14 +75,32 @@ class PDUPermissionMixin(AccessMixin):
             return self.get_queryset().model
         return None
 
-    def check_patient_permissions(self, pdu, audit_period, user, pk):
+    def check_patient_permissions(self, pdu, audit_period, pk):
         patient = get_object_or_404(Patient, pk=pk)
-        transfer = Transfer.objects.get(patient=patient)
+        try:
+            transfer = Transfer.objects.get(patient=patient)
+        except (Transfer.DoesNotExist, Transfer.MultipleObjectsReturned) as exc:
+            raise Http404 from exc
 
-        if transfer.paediatric_diabetes_unit not in user.organisation_employers.all():
-            raise PermissionDenied(
-                f"User {user} does not have permission to view patient for PDU {pdu.pz_code} in audit period {audit_period.slug}"
-            )
+        if transfer.paediatric_diabetes_unit_id != pdu.pk:
+            raise PermissionDenied()
+
+        # Historical submissions remain readable. Writes must use the same
+        # active submission as the questionnaire and CSV permission checks.
+        active = Submission.objects.get_submission_for_request(pdu, audit_period)
+        if active and active.patients.filter(pk=patient.pk).exists():
+            return patient
+        if (
+            self.request.method not in ("GET", "HEAD")
+            or not patient.submissions.filter(
+                paediatric_diabetes_unit=pdu,
+                audit_period=audit_period,
+                submission_active=False,
+            ).exists()
+        ):
+            raise PermissionDenied()
+        self.historical_patient = True
+        return patient
 
     def dispatch(self, request, *args, **kwargs):
         # Check if the user is authenticated
@@ -91,18 +112,17 @@ class PDUPermissionMixin(AccessMixin):
 
         model = self.get_model().__name__
 
-        if not request.user.has_perm("npda.can_access_all_pdus"):
-            match model:
-                # PDU level permission checked in the request helpers above. This is to prevent access to models by guessing their pk.
-                case "Patient" if "pk" in self.kwargs:
-                    self.check_patient_permissions(
-                        pdu, audit_period, request.user, self.kwargs["pk"]
-                    )
-
-                case "Visit":
-                    self.check_patient_permissions(
-                        pdu, audit_period, request.user, self.kwargs["patient_id"]
-                    )
+        # Access to all PDUs allows selecting any PDU, but the patient must
+        # still belong to the selected PDU and audit period.
+        match model:
+            case "Patient" if "pk" in self.kwargs:
+                self.patient = self.check_patient_permissions(
+                    pdu, audit_period, self.kwargs["pk"]
+                )
+            case "Visit":
+                self.patient = self.check_patient_permissions(
+                    pdu, audit_period, self.kwargs["patient_id"]
+                )
 
         self.audit_period = audit_period
         self.pdu = pdu
@@ -158,8 +178,12 @@ class QuestionnaireContextMixin(AccessMixin):
             "is_questionnaire": is_questionnaire,
             "can_override_data_upload_rules": can_override_data_upload_rules,
             "data_upload_rules_overridden": data_upload_rules_overridden,
-            "can_use_questionnaire": data_upload_rules_overridden
-            or (is_questionnaire and pdu.active),
+            "can_use_questionnaire": not self.historical_patient
+            and (
+                audit_period.is_open
+                or self.request.user.has_perm("npda.can_edit_closed_audit_periods")
+            )
+            and (data_upload_rules_overridden or (is_questionnaire and pdu.active)),
         }
 
 
