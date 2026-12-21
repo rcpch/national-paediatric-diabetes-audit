@@ -72,6 +72,12 @@ DOCS_URL = os.getenv("DOCS_URL", "/docs/")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv("DEBUG", "False") == "True"
+# Silk records SQL with parameter values. Only use it with synthetic data.
+ENABLE_SILK = os.getenv("ENABLE_SILK", "False") == "True"
+if ENABLE_SILK and (not DEBUG or "CONTAINER_APP_NAME" in os.environ):
+    raise ImproperlyConfigured(
+        "ENABLE_SILK requires local DEBUG=True and is not permitted in Azure Container Apps."
+    )
 LOCAL_DEV_BYPASS_2FA_AND_CAPTCHA = (
     os.getenv("LOCAL_DEV_BYPASS_2FA_AND_CAPTCHA", "False") == "True"
 )
@@ -167,7 +173,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    "silk.middleware.SilkyMiddleware",
+    *(["silk.middleware.SilkyMiddleware"] if ENABLE_SILK else []),
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django_htmx.middleware.HtmxMiddleware",
@@ -514,35 +520,30 @@ def silky_permissions(user):
             return True
 
         # 2fa enabled
-        return user.is_verified
+        return user.is_verified()
 
     return False
 
 
 SILKY_PERMISSIONS = silky_permissions
 
-SILKY_MAX_REQUEST_BODY_SIZE = -1  # Silk takes anything <0 as no limit
-SILKY_MAX_RESPONSE_BODY_SIZE = 1024  # If response body>1024 bytes, ignore
+SILKY_MAX_REQUEST_BODY_SIZE = 0
+SILKY_MAX_RESPONSE_BODY_SIZE = 0
 
 SILKY_MAX_RECORDED_REQUESTS = 10**4
 SILKY_MAX_RECORDED_REQUESTS_CHECK_PERCENT = 1
 
 
-SILKY_INTERCEPT_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
-
-
 def silky_intercept_func(request):
-    # Skip non-standard methods (eg scanners sending UNSUBSCRIBE) - silk stores
-    # the method in a varchar(10) column so longer ones crash the request
-    if request.method not in SILKY_INTERCEPT_METHODS:
-        return False
-
-    # Only profile logged in users
-    if request.user.is_anonymous:
-        return False
-
-    # Only profile NPDA routes (not login, captcha etc)
-    return request.path.startswith("/period")
+    # Multipart forms can bypass Silk's request body size check.
+    return (
+        ENABLE_SILK
+        and request.method == "GET"
+        and request.META.get("CONTENT_LENGTH", "0") in ("", "0")
+        and not request.META.get("HTTP_TRANSFER_ENCODING")
+        and request.user.is_authenticated
+        and request.path.startswith("/period")
+    )
 
 
 SILKY_INTERCEPT_FUNC = silky_intercept_func

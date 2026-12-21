@@ -61,6 +61,54 @@ ALDER_HEY_PZ_CODE = "PZ074"
 GOSH_PZ_CODE = "PZ196"
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "role, allowed",
+    [
+        (AUDIT_CENTRE_READER, False),
+        (test_user_audit_centre_editor_data.role, False),
+        (AUDIT_CENTRE_COORDINATOR, True),
+        (RCPCH_AUDIT_TEAM, True),
+    ],
+)
+def test_resend_confirmation(
+    seed_groups_fixture,
+    seed_users_fixture,
+    seed_audit_periods_fixture,
+    client,
+    mailoutbox,
+    role,
+    allowed,
+):
+    users = NPDAUser.objects.filter(organisation_employers__pz_code=ALDER_HEY_PZ_CODE)
+    actor = users.filter(role=role).first()
+    target = (
+        users.exclude(pk=actor.pk)
+        .filter(role__in=[AUDIT_CENTRE_READER, test_user_audit_centre_editor_data.role])
+        .first()
+    )
+    target.email_confirmed = False
+    target.set_unusable_password()
+    target.save()
+    client = login_and_verify_user(client, actor)
+    url = reverse("npdauser-update", kwargs={"pk": target.pk})
+    page = client.get(url).content.decode()
+    button = page.split('name="resend_email"')[1].split(">")[0]
+    assert ("disabled" in button) == (not allowed)
+    assert ('id="resend-reason"' in page) == (not allowed)
+    response = client.post(url, {"resend_email": "Submit"})
+    if not allowed:
+        assert response.status_code == HTTPStatus.FORBIDDEN
+        assert not mailoutbox
+        return
+    assert response.status_code == HTTPStatus.FOUND
+    assert len(mailoutbox) == 1
+    assert mailoutbox[0].to == [target.email]
+    for body in [mailoutbox[0].body, mailoutbox[0].alternatives[0].content]:
+        assert "https://" in body
+        assert "http://" not in body
+
+
 @pytest.fixture
 def valid_df(dummy_sheets_folder):
     file = dummy_sheets_folder / "dummy_sheet_test.csv"
