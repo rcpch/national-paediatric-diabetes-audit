@@ -27,7 +27,7 @@ from django.db.models import (
 )
 from django.forms import BaseForm
 from django.http import HttpResponse
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import redirect
 from django.urls import reverse_lazy
 from django.utils import timezone
 from django.views.generic import CreateView, DeleteView, ListView, UpdateView
@@ -541,9 +541,7 @@ class PatientUpdateView(
         return self.data_reverse("pdu-patients")
 
     def get_context_data(self, **kwargs):
-        Transfer = apps.get_model("npda", "Transfer")
-        patient = get_object_or_404(Patient, pk=self.kwargs["pk"])
-        Transfer.objects.get(patient=patient)
+        patient = self.patient
         context = super().get_context_data(**kwargs)
         context["pdu"] = self.pdu
         context["title"] = "Edit Child Details"

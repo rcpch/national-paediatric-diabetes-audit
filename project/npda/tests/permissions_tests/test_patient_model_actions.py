@@ -9,6 +9,8 @@ from django.urls import reverse
 # RCPCH imports
 from project.constants import AUDIT_CENTRE_COORDINATOR, RCPCH_AUDIT_TEAM
 from project.npda.models import AuditPeriod, NPDAUser, Submission
+from project.npda.models.organisation_employer import OrganisationEmployer
+from project.npda.models.paediatric_diabetes_unit import PaediatricDiabetesUnit
 from project.npda.tests.factories.patient_factory import PatientFactory
 from project.npda.tests.factories.visit_factory import VisitFactory
 from project.npda.tests.utils import login_and_verify_user
@@ -37,6 +39,159 @@ def create_submission_with_patient(user):
     submission.patients.add(patient)
 
     return patient
+
+
+@pytest.fixture
+def patient_scope(
+    seed_groups_fixture, seed_users_fixture, seed_audit_periods_fixture, db
+):
+    coordinator = NPDAUser.objects.filter(
+        organisation_employers__pz_code=ALDER_HEY_PZ_CODE, role=AUDIT_CENTRE_COORDINATOR
+    ).first()
+    patient = create_submission_with_patient(coordinator)
+    return coordinator, patient, patient.submissions.get()
+
+
+@pytest.mark.parametrize("privileged", [False, True])
+def test_visit_list_hidden_period(patient_scope, client, privileged):
+    user, patient, submission = patient_scope
+    period = submission.audit_period
+    period.is_visible = False
+    period.is_open = False
+    period.save()
+    if privileged:
+        user = NPDAUser.objects.filter(role=RCPCH_AUDIT_TEAM).first()
+    client = login_and_verify_user(client, user)
+    url = reverse(
+        "pdu-patient-visits",
+        kwargs={
+            "audit_period": period.slug,
+            "pz_code": ALDER_HEY_PZ_CODE,
+            "patient_id": patient.pk,
+        },
+    )
+    assert client.get(url).status_code == (200 if privileged else 403)
+
+
+@pytest.mark.parametrize("state", ["missing", "duplicate", "wrong_pdu"])
+def test_patient_requires_unambiguous_transfer(patient_scope, client, state):
+    user, patient, submission = patient_scope
+    transfer = patient.paediatric_diabetes_units.get()
+    if state == "missing":
+        transfer.delete()
+    elif state == "duplicate":
+        transfer.pk = None
+        transfer.save()
+    else:
+        transfer.paediatric_diabetes_unit = PaediatricDiabetesUnit.objects.get(
+            pz_code=GOSH_PZ_CODE
+        )
+        transfer.save()
+    client = login_and_verify_user(client, user)
+    url = reverse(
+        "pdu-patient-update",
+        kwargs={
+            "audit_period": submission.audit_period.slug,
+            "pz_code": ALDER_HEY_PZ_CODE,
+            "pk": patient.pk,
+        },
+    )
+    assert client.get(url).status_code == (403 if state == "wrong_pdu" else 404)
+
+
+@pytest.mark.parametrize("actor", ["coordinator", "audit", "superuser"])
+def test_patient_must_match_selected_pdu(patient_scope, client, actor):
+    user, patient, submission = patient_scope
+    if actor == "coordinator":
+        OrganisationEmployer.objects.create(
+            npda_user=user,
+            paediatric_diabetes_unit=PaediatricDiabetesUnit.objects.get(
+                pz_code=GOSH_PZ_CODE
+            ),
+            is_primary_employer=False,
+        )
+    elif actor == "audit":
+        user = NPDAUser.objects.filter(role=RCPCH_AUDIT_TEAM).first()
+    else:
+        user.is_superuser = True
+        user.save()
+    client = login_and_verify_user(client, user)
+    kwargs = {"audit_period": submission.audit_period.slug, "pz_code": GOSH_PZ_CODE}
+    assert client.get(reverse("pdu-patients", kwargs=kwargs)).status_code == 200
+    for name, ids in [
+        ("pdu-patient-update", {"pk": patient.pk}),
+        ("pdu-patient-visits", {"patient_id": patient.pk}),
+    ]:
+        assert client.get(reverse(name, kwargs=kwargs | ids)).status_code == 403
+    assert (
+        client.post(
+            reverse("pdu-patient-delete", kwargs=kwargs | {"pk": patient.pk})
+        ).status_code
+        == 403
+    )
+    patient.refresh_from_db()
+
+
+@pytest.mark.parametrize("reason", ["wrong_period", "wrong_submission_pdu", "inactive"])
+def test_patient_writes_require_matching_active_submission(
+    patient_scope, client, reason
+):
+    user, patient, submission = patient_scope
+    period = submission.audit_period
+    if reason == "wrong_period":
+        period = AuditPeriod.objects.exclude(pk=period.pk).filter(is_open=True).first()
+    elif reason == "wrong_submission_pdu":
+        submission.paediatric_diabetes_unit = PaediatricDiabetesUnit.objects.get(
+            pz_code=GOSH_PZ_CODE
+        )
+        submission.save()
+    else:
+        submission.submission_active = False
+        submission.save()
+    visit = VisitFactory(patient=patient)
+    client = login_and_verify_user(client, user)
+    kwargs = {"audit_period": period.slug, "pz_code": ALDER_HEY_PZ_CODE}
+    visit_ids = {"patient_id": patient.pk, "pk": visit.pk}
+    for name, ids in [
+        ("pdu-patient-update", {"pk": patient.pk}),
+        ("pdu-visit-create", {"patient_id": patient.pk}),
+        ("pdu-visit-update", visit_ids),
+        ("pdu-visit-delete", visit_ids),
+        ("pdu-patient-delete", {"pk": patient.pk}),
+    ]:
+        assert client.post(reverse(name, kwargs=kwargs | ids)).status_code == 403
+    patient.refresh_from_db()
+    visit.refresh_from_db()
+    url = reverse("pdu-patient-visits", kwargs=kwargs | {"patient_id": patient.pk})
+    response = client.get(url)
+    assert response.status_code == (200 if reason == "inactive" else 403)
+    if reason == "inactive":
+        assert not response.context["can_use_questionnaire"]
+
+
+def test_visible_closed_period_allows_read_only(patient_scope, client):
+    user, patient, submission = patient_scope
+    period = submission.audit_period
+    period.is_open = False
+    period.is_visible = True
+    period.save()
+    client = login_and_verify_user(client, user)
+    kwargs = {"audit_period": period.slug, "pz_code": ALDER_HEY_PZ_CODE}
+    visit = VisitFactory(patient=patient, visit_date=period.start_date)
+    VisitFactory(patient=PatientFactory(), visit_date=period.start_date)
+    response = client.get(
+        reverse("pdu-patient-visits", kwargs=kwargs | {"patient_id": patient.pk})
+    )
+    assert response.status_code == 200
+    assert not response.context["can_use_questionnaire"]
+    assert list(response.context["object_list"]) == [visit]
+    assert (
+        client.post(
+            reverse("pdu-patient-delete", kwargs=kwargs | {"pk": patient.pk})
+        ).status_code
+        == 403
+    )
+    patient.refresh_from_db()
 
 
 @pytest.mark.django_db

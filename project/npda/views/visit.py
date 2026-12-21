@@ -8,7 +8,7 @@ from django.contrib.messages.views import SuccessMessageMixin
 from django.core.exceptions import PermissionDenied
 from django.forms import BaseModelForm
 from django.http import HttpResponse, HttpResponseRedirect
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import redirect
 from django.views.generic import ListView
 from django.views.generic.edit import CreateView, DeleteView, UpdateView
 
@@ -20,7 +20,7 @@ from ..general_functions import (
     patient_breadcrumbs,
     visit_falls_within_audit_period_Q_object,
 )
-from ..models import AuditPeriod, Patient, Visit
+from ..models import Visit
 from .mixins import (
     CheckCanCompleteQuestionnaireMixin,
     CheckCurrentAuditYearMixin,
@@ -40,55 +40,38 @@ class PatientVisitsListView(
     QuestionnaireContextMixin,
     ListView,
 ):
-    """
-    The PatientVisitsListView class.
-
-    This class is used to display a list of visits for a patient.
-    Note that it is possible to view the visits for a patient that are not part of the current audit submission as they are filtered against the audit year in the session.
-
-    Users with permission should be able to view all visits for a patient.
-    Users should NOT be able to add, edit or delete visits for a patient in a submission that is not active, or that is not the current audit year/quarter.
-    """
+    """List the patient's visits in the authorised audit period."""
 
     permission_required = "npda.view_visit"
     permission_denied_message = "You do not have the appropriate permissions to access this page/feature. Contact your Coordinator for assistance."
     model = Visit
     template_name = "visits.html"
 
-    def dispatch(self, request, *args, **kwargs):
-        # Pull context from URL instead of defaulting to "current"
-        self.audit_period_slug = kwargs.get("audit_period")
-        self.pz_code = kwargs.get("pz_code")
-        self.audit_period = get_object_or_404(AuditPeriod, slug=self.audit_period_slug)
-        return super().dispatch(request, *args, **kwargs)
+    def get_queryset(self):
+        return Visit.objects.filter(
+            visit_falls_within_audit_period_Q_object(
+                audit_start_date=self.audit_period.start_date,
+                prepend_query_path=None,
+            ),
+            patient_id=self.kwargs["patient_id"],
+        ).order_by("is_valid", "id")
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["audit_period"] = self.audit_period
         context["pdu"] = self.pdu
-        context["pz_code"] = self.pz_code
+        context["pz_code"] = self.pdu.pz_code
         context["patient_id"] = self.kwargs["patient_id"]
-        patient = get_object_or_404(Patient, pk=context["patient_id"])
+        patient = self.patient
 
         submission = patient.submissions.filter(
+            paediatric_diabetes_unit=self.pdu,
             submission_active=True,
             audit_period=self.audit_period,
         ).first()
-        visits = (
-            Visit.objects.filter(  # filter visits to those within the audit year
-                patient=patient,
-            )
-            .filter(
-                visit_falls_within_audit_period_Q_object(
-                    audit_start_date=self.audit_period.start_date,
-                    prepend_query_path=None,
-                )
-            )
-            .order_by("is_valid", "id")
-        )
         calculated_visits = []
         dataset_year = self.audit_period.get_dataset_year()
-        for visit in visits:
+        for visit in self.object_list:
             visit_categories = get_categories(
                 instance=visit, form=None, dataset_year=dataset_year
             )
@@ -131,7 +114,7 @@ class VisitCreateView(
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["patient_id"] = self.kwargs["patient_id"]
-        patient = Patient.objects.get(pk=self.kwargs["patient_id"])
+        patient = self.patient
         context["patient"] = patient
         context["title"] = "Add New Visit"
         context["form_method"] = "create"
@@ -177,9 +160,7 @@ class VisitCreateView(
         kwargs = super().get_form_kwargs()
         # Get override_postcode from POST data if available
         # Always provide the audit_period so the form can derive dataset year
-        kwargs["audit_period"] = AuditPeriod.objects.get_audit_period_for_request(
-            self.request
-        )
+        kwargs["audit_period"] = self.audit_period
 
         # Pass override flag only for modifying requests
         if self.request.method in ("POST", "PUT"):
@@ -190,14 +171,12 @@ class VisitCreateView(
 
     def get_initial(self):
         initial = super().get_initial()
-        patient = Patient.objects.get(pk=self.kwargs["patient_id"])
-        initial["patient"] = patient
+        initial["patient"] = self.patient
         return initial
 
     def form_valid(self, form, **kwargs):
-        patient = get_object_or_404(Patient, pk=self.kwargs["patient_id"])
         self.object = form.save(commit=False)
-        self.object.patient = patient
+        self.object.patient = self.patient
         self.object.errors = None
         self.object.is_valid = True
         self.object.save()
@@ -302,8 +281,7 @@ class VisitUpdateView(
 
     def get_initial(self):
         initial = super().get_initial()
-        patient = Patient.objects.get(pk=self.kwargs["patient_id"])
-        initial["patient"] = patient
+        initial["patient"] = self.patient
         return initial
 
     def get_form_kwargs(self):
