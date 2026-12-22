@@ -5,10 +5,12 @@
 .github
 .gitignore
 **/*.env
+**/.env.*
+**/envs
 
 # Keep local exports out of COPY, retaining the synthetic test fixtures.
 **/*.[cC][sS][vV]
 !project/npda/dummy_sheets/*.csv
-.private
+**/.private
 worktrees
 media/submissions
