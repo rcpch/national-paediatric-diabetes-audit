@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Run after s/up has created the local developer accounts, units and periods.
+# Preview the synthetic dashboard submissions with s/seed-synthetic --dry-run.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+if ! docker compose ps --services --status running | grep -qx django; then
+    echo 'Start the development stack with s/up and wait for Django to start.' >&2
+    exit 1
+fi
+exec docker compose exec -T django python manage.py seed_synthetic "$@"
