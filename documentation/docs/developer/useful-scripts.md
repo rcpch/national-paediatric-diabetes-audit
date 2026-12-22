@@ -1,5 +1,20 @@
 Easy reference for useful scripts to make development a breeze.
 
+## Synthetic dashboard data
+
+Start `s/up` and wait for Django to finish creating the local accounts, audit periods and units. In another terminal at the repository root:
+
+```bash
+s/seed-synthetic --dry-run
+s/seed-synthetic
+```
+
+Sign in with the local admin account and open the PZ999 dashboard. Compare the two most recent visible audit periods and check the national submissions map. The seeder uses the existing unit coordinates and generates patient locations, deprivation quintiles and clinical observations locally. The map still needs working development API credentials to display tiles.
+
+An empty development database with all three units gets 56 patients at PZ999, 28 at PZ251 and 16 at PZ252 per period. Each patient has five visits. This reproduces the shape of the demo with fresh random values. The locations and quintiles are illustrative and do not represent actual postcode lookups.
+
+The command skips any unit and period that already has a submission, including an inactive one. It also skips missing units and units without coordinates. It requires `DEBUG=True`, the local Compose database host `postgis` and the configured local admin. It refuses to run in Azure Container Apps.
+
 
 ## Create and run the development environment:
 
