@@ -1,5 +1,9 @@
-envs/.env
-envs/github.env
+# Keep local configuration private, including named copies and backups.
+*.env
+.env.*
+**/envs/*
+!/envs/example.env
+
 staticdocs
 staticfiles
 logs/npda.log
@@ -8,7 +12,7 @@ npda.log.*
 # Local exports and private workspaces. Only commit synthetic CSV fixtures.
 *.[cC][sS][vV]
 !/project/npda/dummy_sheets/*.csv
-/.private/
+.private/
 /worktrees/
 
 __pycache__
