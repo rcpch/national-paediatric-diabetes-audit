@@ -451,8 +451,7 @@ class TestPatientReportHealthCheckQueries:
             hba1c_format=HBA1C_FORMATS[0][0],
             hba1c_date=audit_period.start_date + relativedelta(days=10),
         )
-        Transfer.objects.create(
-            patient=patient,
+        Transfer.objects.filter(patient=patient).update(
             paediatric_diabetes_unit=pdu,
             date_leaving_service=audit_period.start_date + relativedelta(days=30),
         )

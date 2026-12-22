@@ -55,6 +55,11 @@ class Transfer(models.Model):
     class Meta:
         verbose_name = "Transfer"
         verbose_name_plural = "Transfers"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["patient"], name="unique_transfer_per_patient"
+            )
+        ]
         permissions = [
             CAN_ALLOCATE_NPDA_LEAD_CENTRE,
             CAN_DELETE_NPDA_LEAD_CENTRE,

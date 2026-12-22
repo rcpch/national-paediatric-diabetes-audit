@@ -4,6 +4,7 @@ import pytest
 
 # Django imports
 from django.apps import apps
+from django.db import IntegrityError, transaction
 from django.urls import reverse
 
 # RCPCH imports
@@ -73,15 +74,29 @@ def test_visit_list_hidden_period(patient_scope, client, privileged):
     assert client.get(url).status_code == (200 if privileged else 403)
 
 
-@pytest.mark.parametrize("state", ["missing", "duplicate", "wrong_pdu"])
+@pytest.mark.parametrize("other_pdu", [False, True])
+def test_database_rejects_second_transfer(patient_scope, other_pdu):
+    _, patient, _ = patient_scope
+    transfer = patient.paediatric_diabetes_units.get()
+    transfer.pk = None
+    if other_pdu:
+        transfer.paediatric_diabetes_unit = PaediatricDiabetesUnit.objects.get(
+            pz_code=GOSH_PZ_CODE
+        )
+    with (
+        pytest.raises(IntegrityError, match="unique_transfer_per_patient"),
+        transaction.atomic(),
+    ):
+        transfer.save()
+    assert patient.paediatric_diabetes_units.count() == 1
+
+
+@pytest.mark.parametrize("state", ["missing", "wrong_pdu"])
 def test_patient_requires_unambiguous_transfer(patient_scope, client, state):
     user, patient, submission = patient_scope
     transfer = patient.paediatric_diabetes_units.get()
     if state == "missing":
         transfer.delete()
-    elif state == "duplicate":
-        transfer.pk = None
-        transfer.save()
     else:
         transfer.paediatric_diabetes_unit = PaediatricDiabetesUnit.objects.get(
             pz_code=GOSH_PZ_CODE

@@ -326,7 +326,7 @@ def test_patients_copied_from_previous_questionnaire_submission(
     previous_submission.patients.add(patient_1)
 
     # Patient 2: Patient with left service (should NOT be copied)
-    patient_2 = PatientFactory()
+    patient_2 = PatientFactory(transfer=None)
     previous_submission.patients.add(patient_2)
     Transfer.objects.create(
         patient=patient_2,
@@ -337,7 +337,7 @@ def test_patients_copied_from_previous_questionnaire_submission(
 
     # Patient 3: Patient with death date (should NOT be copied)
     patient_3 = PatientFactory(
-        death_date=previous_audit_period.end_date - timedelta(days=1)
+        transfer=None, death_date=previous_audit_period.end_date - timedelta(days=1)
     )
     previous_submission.patients.add(patient_3)
     Transfer.objects.create(
