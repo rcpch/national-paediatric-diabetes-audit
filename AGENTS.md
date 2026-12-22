@@ -6,6 +6,14 @@ Read the [product specifications](spec/README.md) before changing behaviour. For
 
 ---
 
+## NPDA team changelog
+
+Review the changelog weekly during active development and after significant deployments. Keep a single **NPDA Changelog** topic in `npda-internal` on the [RCPCH forum](https://forum.rcpch.tech). Add dated replies when there is news for staff.
+
+1. Fetch the latest upstream `live` branch. Run [s/changelog](s/README.md#team-changelog) for the last week or `s/changelog LAST_COVERED_SHA` since the previous update. Check which changes actually reached production, including the CSV worker where relevant.
+2. Write a short, friendly summary of what changed for staff, which audit periods it affects and whether anyone needs to take action. Leave out routine maintenance, patient details, CSV contents and sensitive technical information. Keep security findings in the private review.
+3. Use `dsc` to search `npda-internal` before creating a topic. Get approval for the post and any `@rcpch-npda-team` mention. Preview with `--dry-run`, publish and verify the result. Record the topic link and last covered commit in private working notes.
+
 ## Running tests
 
 **Always run tests inside the Docker container** using the `s/test` script.
