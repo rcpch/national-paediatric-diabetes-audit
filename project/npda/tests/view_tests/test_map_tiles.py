@@ -91,9 +91,10 @@ def test_tile_proxy_and_cache(client, user, upstream):
         "/public.lhb_tiles_2022_z5_7/6/0/0.pbf",
     ],
 )
-def test_empty_tiles(client, user, upstream, path):
+@pytest.mark.parametrize("status", [200, 204])
+def test_empty_tiles(client, user, upstream, path, status):
     login_and_verify_user(client, user)
-    upstream.return_value = httpx.Response(204)
+    upstream.return_value = httpx.Response(status)
     url = reverse("map-tiles") + path
     assert client.get(url).status_code == client.get(url).status_code == 204
     upstream.assert_called_once()
@@ -127,6 +128,7 @@ def test_upstream_failures_are_not_forwarded_or_cached(client, user, upstream):
         httpx.Response(302, headers={"Location": "https://other.example.org"}),
         httpx.Response(403, content=b"server-only"),
         httpx.Response(200, text="unexpected HTML"),
+        httpx.Response(200, content=b"untyped data"),
         httpx.Response(
             200,
             headers={"Content-Type": map_tiles.TILE_TYPE},
@@ -135,7 +137,7 @@ def test_upstream_failures_are_not_forwarded_or_cached(client, user, upstream):
         httpx.ReadTimeout("server-only"),
         httpx.ConnectError("server-only"),
     ]
-    for status in [502, 502, 502, 502, 504, 502]:
+    for status in [502, 502, 502, 502, 502, 504, 502]:
         response = client.get(reverse("map-tiles") + PATH)
         assert response.status_code == status
         assert response.content == b""
@@ -145,16 +147,19 @@ def test_upstream_failures_are_not_forwarded_or_cached(client, user, upstream):
 
 def test_gzip_tile(client, user, upstream):
     login_and_verify_user(client, user)
-    data = b"test data" * 300
+    data = b"test data" * 500_000
     upstream.return_value = httpx.Response(
         200,
         headers={"Content-Type": map_tiles.TILE_TYPE, "Content-Encoding": "gzip"},
         stream=httpx.ByteStream(gzip.compress(data)),
     )
     url = reverse("map-tiles") + PATH
-    response = client.get(url, HTTP_ACCEPT_ENCODING="gzip")
+    response = client.get(url, HTTP_ACCEPT_ENCODING="gzip, deflate, br")
+    assert "Accept-Encoding" in response["Vary"]
+    assert response["Content-Encoding"] == "gzip"
     assert gzip.decompress(response.content) == data
     assert client.get(url).content == data
+    assert client.get(url, HTTP_ACCEPT_ENCODING="gzip;q=0").content == data
     upstream.assert_called_once()
 
 

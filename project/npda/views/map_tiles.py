@@ -1,5 +1,6 @@
 """Authenticated proxy for the public geography used by @rcpch/imd-map."""
 
+import gzip
 import logging
 from functools import lru_cache
 from time import monotonic
@@ -9,8 +10,8 @@ import httpx
 from django.conf import settings
 from django.core.cache import caches
 from django.http import Http404, HttpResponse
-from django.views.decorators.gzip import gzip_page
 from django.views.decorators.http import require_GET
+from django.views.decorators.vary import vary_on_headers
 
 from .decorators import login_and_otp_required
 
@@ -37,15 +38,16 @@ TILE_TYPES = {
     "application/octet-stream",
     "application/protobuf",
 }
-MAX_TILE_BYTES = 2 * 1024 * 1024
-MAX_CACHE_BYTES = 256 * 1024
+# A national overview tile at zoom 5 measured 4.25 MB before compression.
+MAX_TILE_BYTES = 8 * 1024 * 1024
+MAX_CACHE_BYTES = 2 * 1024 * 1024
 
 
 @lru_cache(maxsize=1)
 def _client():
     # Reuse connections within each WSGI worker. Send explicitly constructed
     # requests so cookies from an earlier response cannot be replayed.
-    return httpx.Client(timeout=httpx.Timeout(4, connect=2), follow_redirects=False)
+    return httpx.Client(timeout=httpx.Timeout(12, connect=2), follow_redirects=False)
 
 
 def _fetch_tile(url, token):
@@ -64,10 +66,14 @@ def _fetch_tile(url, token):
         media_type = (
             response.headers.get("content-type", "").split(";")[0].strip().lower()
         )
-        if response.status_code != 200 or media_type not in TILE_TYPES:
+        if response.status_code != 200:
             raise httpx.ProtocolError("Unexpected tile response")
+        # The tile service also returns empty 200s without a Content-Type
+        # outside the mapped area. Only accept a missing type for empty data.
         data = bytearray()
         for chunk in response.iter_bytes(chunk_size=65536):
+            if chunk and media_type not in TILE_TYPES:
+                raise httpx.ProtocolError("Unexpected tile type")
             if len(data) + len(chunk) > MAX_TILE_BYTES:
                 raise httpx.ProtocolError("Tile too large")
             data.extend(chunk)
@@ -78,7 +84,7 @@ def _fetch_tile(url, token):
 
 @login_and_otp_required()
 @require_GET
-@gzip_page
+@vary_on_headers("Accept-Encoding")
 def map_tile(request, layer=None, z=None, x=None, y=None):
     if layer not in LAYERS or request.META.get("QUERY_STRING"):
         raise Http404
@@ -94,16 +100,27 @@ def map_tile(request, layer=None, z=None, x=None, y=None):
     started = monotonic()
     url = f"{base}/{layer}/{z}/{x}/{y}.pbf"
     cache = caches["map_tiles"]
-    data = cache.get(url)
-    outcome = "hit" if data is not None else "miss"
+    cached = cache.get(url)
+    outcome = "hit" if cached is not None else "miss"
+    size = 0
     try:
-        if data is None:
+        if cached is None:
             data = _fetch_tile(url, token)
-            if len(data) <= MAX_CACHE_BYTES:
-                cache.set(url, data)
-        response = HttpResponse(
-            data, content_type=TILE_TYPE, status=200 if data else 204
-        )
+            size = len(data)
+            compressed = gzip.compress(data, compresslevel=1, mtime=0) if size else b""
+            if len(compressed) <= MAX_CACHE_BYTES:
+                cache.set(url, (compressed, size))
+        else:
+            compressed, size = cached
+
+        encodings = request.headers.get("Accept-Encoding", "").lower().split(",")
+        if size and "gzip" in {value.strip() for value in encodings}:
+            response = HttpResponse(compressed, content_type=TILE_TYPE)
+            response["Content-Encoding"] = "gzip"
+        elif size:
+            response = HttpResponse(gzip.decompress(compressed), content_type=TILE_TYPE)
+        else:
+            response = HttpResponse(status=204)
         response["Cache-Control"] = "private, max-age=3600"
     except httpx.TimeoutException:
         response = HttpResponse(status=504, headers={"Cache-Control": "no-store"})
@@ -114,7 +131,7 @@ def map_tile(request, layer=None, z=None, x=None, y=None):
         "map_tile cache=%s status=%d bytes=%d duration_ms=%.1f",
         outcome,
         response.status_code,
-        len(response.content),
+        size,
         (monotonic() - started) * 1000,
     )
     return response
