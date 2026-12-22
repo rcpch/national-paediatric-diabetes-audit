@@ -38,7 +38,6 @@ from django.views.generic import ListView
 # RCPCH imports
 from project.constants.colors import RCPCH_LIGHT_BLUE
 from project.npda.views.decorators import check_data_permissions, login_and_otp_required
-from project.settings import RCPCH_CENSUS_PLATFORM_TOKEN, RCPCH_DEPRIVATION_TILES_URL
 
 from ..general_functions.breadcrumbs import data_breadcrumbs
 from ..general_functions.csv import (
@@ -209,8 +208,6 @@ class SubmissionsListView(
                 selected_audit_period
             )
             context["bubble_map_age"] = all_pdus_age_map_data(selected_audit_period)
-            context["RCPCH_DEPRIVATION_TILES_URL"] = RCPCH_DEPRIVATION_TILES_URL
-            context["RCPCH_CENSUS_PLATFORM_TOKEN"] = RCPCH_CENSUS_PLATFORM_TOKEN
 
         context["breadcrumbs"] = data_breadcrumbs(
             self.pdu,

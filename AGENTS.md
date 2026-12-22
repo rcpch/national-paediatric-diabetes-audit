@@ -80,22 +80,9 @@ The dashboard IMD map in `project/npda/templates/dashboard/map_chart_partial.htm
 - Current SRI:
   `sha512-a766qxZJXhOAclDsv1qP89xJMden52mrMRWvodABs3zs34TLx/roXRik7grS4skx2mTUvKyO22RAokkpJMCLqg==`
 
-Tile auth is now configured via map options (query-string auth), not request headers.
+Both maps use the same-origin `map-tiles` URL. Only Django sends `RCPCH_CENSUS_PLATFORM_TOKEN` to the configured HTTPS tile service in the `Subscription-Key` header. Never pass credentials to templates, JavaScript or query strings. Check the layer names and zoom range in `project/npda/views/map_tiles.py` when updating the bundle.
 
-- Token source: `settings.RCPCH_CENSUS_PLATFORM_TOKEN`
-- Passed from view context in `project/npda/views/dashboard/partials.py`
-- Consumed in JS as:
-
-```javascript
-RcpchImdMap.createImdMap({
-  container: container,
-  tilesBaseUrl: tilesBaseUrl,
-  tilesApiKey: window.RCPCH_CENSUS_PLATFORM_TOKEN || undefined,
-  tilesApiKeyParam: "Subscription-Key",
-});
-```
-
-Keep the API key plumbing aligned with `project/npda/general_functions/index_multiple_deprivation.py`, which uses the same token setting for server-side deprivation requests.
+The `map_tiles` Django cache stores public vector tiles for 24 hours per worker. Keep patient overlays out of this cache. The `map_tile` log records each request's cache result, status, uncompressed bytes and handling time in milliseconds.
 
 ### KPI class
 

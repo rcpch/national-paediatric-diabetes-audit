@@ -49,6 +49,18 @@ RCPCH_CENSUS_PLATFORM_TOKEN = os.getenv("RCPCH_CENSUS_PLATFORM_TOKEN")
 
 RCPCH_DEPRIVATION_TILES_URL = os.getenv("RCPCH_DEPRIVATION_TILES_URL")
 
+# Cache only public geography. Each worker stores at most 32 compressed
+# tiles of up to 2 MiB each. The tile cache can be replaced independently.
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    "map_tiles": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "npda-map-tiles",
+        "TIMEOUT": 86400,
+        "OPTIONS": {"MAX_ENTRIES": 32},
+    },
+}
+
 RCPCH_NHS_ORGANISATIONS_API_URL = os.getenv("RCPCH_NHS_ORGANISATIONS_API_URL")
 RCPCH_NHS_ORGANISATIONS_API_KEY = os.getenv("RCPCH_NHS_ORGANISATIONS_API_KEY")
 

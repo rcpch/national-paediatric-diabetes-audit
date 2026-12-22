@@ -247,7 +247,11 @@ def test_new_admissions_partial_splits_by_diagnosis_relationship(
 
 @pytest.mark.django_db
 def test_map_chart_partial_payload_is_valid_json_when_imd_quintile_missing(
-    seed_groups_fixture, seed_users_fixture, seed_audit_periods_fixture, client
+    seed_groups_fixture,
+    seed_users_fixture,
+    seed_audit_periods_fixture,
+    client,
+    settings,
 ):
     """The map payload must stay valid JSON when some patients have an IMD
     quintile and others do not.
@@ -257,6 +261,7 @@ def test_map_chart_partial_payload_is_valid_json_when_imd_quintile_missing(
     json_script would then emit a bare `NaN` token, which is invalid JSON and
     crashes JSON.parse in the browser, taking the whole map down.
     """
+    settings.RCPCH_CENSUS_PLATFORM_TOKEN = "server-only"
     audit_period = AuditPeriod.objects.get_default_audit_period()
 
     user = NPDAUser.objects.filter(
@@ -307,6 +312,11 @@ def test_map_chart_partial_payload_is_valid_json_when_imd_quintile_missing(
         )
 
     assert response.status_code == HTTPStatus.OK
+
+    assert b'data-tiles-base-url="/map-tiles"' in response.content
+    assert b"server-only" not in response.content
+    assert b"data-tiles-api-key" not in response.content
+    assert "RCPCH_CENSUS_PLATFORM_TOKEN" not in response.context
 
     # The bug: the rendered payload contained a bare NaN token
     assert b"NaN" not in response.content

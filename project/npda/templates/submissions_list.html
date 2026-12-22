@@ -180,8 +180,7 @@
 
             <!-- Map — margin trick to fill edge-to-edge within the flex-1 column -->
             <div id="submissions-bubble-map"
-                 data-tiles-base-url="{{ RCPCH_DEPRIVATION_TILES_URL|default:'' }}"
-                 data-tiles-api-key="{{ RCPCH_CENSUS_PLATFORM_TOKEN|default:'' }}"
+                 data-tiles-base-url="{% url 'map-tiles' %}"
                  style="margin-left:-1rem;margin-right:-1rem;width:calc(100% + 2rem);height:38rem;"></div>
 
             <!-- League chart — auto-shown for continuous tabs (hba1c, care) -->
@@ -200,8 +199,7 @@
                   return el ? JSON.parse(el.textContent) : [];
                 }
 
-                var tilesBaseUrl = (container.dataset.tilesBaseUrl || '').replace(/\/$/, '') || undefined;
-                var tilesApiKey = container.dataset.tilesApiKey || undefined;
+                var tilesBaseUrl = new URL(container.dataset.tilesBaseUrl, window.location.origin).href;
 
                 var TABS = {
                   hba1c: {
@@ -271,8 +269,6 @@
                   var map = RcpchImdMap.createImdMap({
                     container: container,
                     tilesBaseUrl: tilesBaseUrl,
-                    tilesApiKey: tilesApiKey,
-                    tilesApiKeyParam: 'Subscription-Key',
                     initialNation: 'all',
                     initialEra: '2021',
                     zoom: 5,

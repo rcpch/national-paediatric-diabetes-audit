@@ -40,12 +40,7 @@
         window.__npdaMap = null;
       }
 
-      var tilesBaseUrl = (container.dataset.tilesBaseUrl || '').replace(/\/$/, '');
-      if (!tilesBaseUrl) {
-        console.error('RCPCH_DEPRIVATION_TILES_URL not set for organisation cases map');
-        showMapLoadError();
-        return;
-      }
+      var tilesBaseUrl = new URL(container.dataset.tilesBaseUrl, window.location.origin).href;
 
       var payloadElement = document.getElementById('organisation-cases-map-payload');
       if (!payloadElement) {
@@ -78,8 +73,6 @@
         window.__npdaMap = RcpchImdMap.createImdMap({
           container: container,
           tilesBaseUrl: tilesBaseUrl,
-          tilesApiKey: container.dataset.tilesApiKey || undefined,
-          tilesApiKeyParam: 'Subscription-Key',
           initialNation: initialNation,
           initialEra: initialEra,
           center: hasLeadCentre ? [payload.leadCentre.lon, payload.leadCentre.lat] : undefined,
