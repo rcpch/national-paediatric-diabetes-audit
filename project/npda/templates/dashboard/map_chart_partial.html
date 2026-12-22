@@ -5,8 +5,7 @@
   <div class="alert alert-info">{{ info }}</div>
 {% else %}
   <div id="organisation-cases-map"
-        data-tiles-base-url="{{ RCPCH_DEPRIVATION_TILES_URL|default:'' }}"
-        data-tiles-api-key="{{ RCPCH_CENSUS_PLATFORM_TOKEN|default:'' }}"
+        data-tiles-base-url="{% url 'map-tiles' %}"
         style="width:100%;height:32rem;border-radius:4px;"></div>
   {{ map_payload|json_script:"organisation-cases-map-payload" }}
   <div class="mt-2 flex items-center gap-3 text-xs text-gray-600">

@@ -1,6 +1,6 @@
 from django.contrib.auth import urls as auth_urls
 from django.contrib.auth.views import PasswordResetConfirmView
-from django.urls import include, path
+from django.urls import include, path, re_path
 
 from project.npda.forms.npda_user_form import NPDAUpdatePasswordForm
 from project.npda.views import (
@@ -35,11 +35,18 @@ from .views.dashboard import dashboard, partials
 from .views.dashboard.patient_characteristics import all_patient_charts, patient_ages
 from .views.dashboard.patient_measurements import patient_measurements
 from .views.entra_id import entra_id_callback, entra_id_login
+from .views.map_tiles import map_tile
 from .views.patient_report import patient_report
 
 data_prefix = "period/<str:audit_period>/pdu/<str:pz_code>"
 
 urlpatterns = [
+    # The map library appends the layer and XYZ coordinates to the base URL.
+    re_path(
+        r"^map-tiles(?:/(?P<layer>[\w.]+)/(?P<z>[0-9]{1,2})/(?P<x>[0-9]{1,5})/(?P<y>[0-9]{1,5})\.pbf)?$",
+        map_tile,
+        name="map-tiles",
+    ),
     path("", view=index, name="index"),
     path("home", view=home, name="home"),
     path("period/<str:audit_period>", view=new_home, name="new-home"),
