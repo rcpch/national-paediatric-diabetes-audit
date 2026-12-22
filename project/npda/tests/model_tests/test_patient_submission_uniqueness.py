@@ -8,10 +8,13 @@ The constraint is PDU-scoped:
   - same NHS number in a *different* PDU's submission → allowed
 """
 
+from datetime import timedelta
+
 import pytest
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
+from project.constants import RCPCH_AUDIT_TEAM
 from project.npda.models import (
     AuditPeriod,
     NPDAUser,
@@ -19,7 +22,7 @@ from project.npda.models import (
     Submission,
 )
 from project.npda.tests.constants_for_tests import ALDER_HEY_PZ_CODE
-from project.npda.tests.factories import PatientFactory
+from project.npda.tests.factories import PaediatricsDiabetesUnitFactory, PatientFactory
 
 NHS_NUMBER = "6239431915"
 
@@ -107,3 +110,46 @@ def test_same_nhs_number_allowed_in_different_pdu_submission(
 
     assert ah_submission.patients.count() == 1
     assert gosh_submission.patients.count() == 1
+
+
+@pytest.mark.django_db
+def test_child_can_move_between_three_pdus_in_one_audit_period(
+    seed_groups_fixture, seed_users_fixture, seed_audit_periods_fixture
+):
+    period = AuditPeriod.objects.get_default_audit_period()
+    units = [
+        PaediatricDiabetesUnit.objects.get(pz_code=ALDER_HEY_PZ_CODE),
+        PaediatricDiabetesUnit.objects.get(pz_code=GOSH_PZ_CODE),
+        PaediatricsDiabetesUnitFactory(pz_code="PZ130"),
+    ]
+    user = NPDAUser.objects.filter(role=RCPCH_AUDIT_TEAM).first()
+    departures = [
+        period.start_date + timedelta(days=60),
+        period.start_date + timedelta(days=120),
+        None,
+    ]
+    submissions = []
+    for unit, departure in zip(units, departures, strict=True):
+        submission = _make_submission(unit, period, user)
+        patient = PatientFactory(
+            nhs_number=NHS_NUMBER,
+            unique_reference_number=None,
+            transfer__paediatric_diabetes_unit=unit,
+            visit=None,
+        )
+        submission.add_patient(patient)
+        submissions.append(submission)
+        if departure:
+            transfer = patient.paediatric_diabetes_units.get()
+            transfer.date_leaving_service = departure
+            transfer.reason_leaving_service = 2  # Moved out of area
+            transfer.save()
+
+    # Re-read all three submissions after the second move.
+    records = [s.patients.get(nhs_number=NHS_NUMBER) for s in submissions]
+    assert len({patient.pk for patient in records}) == 3
+    for patient, unit, departure in zip(records, units, departures, strict=True):
+        transfer = patient.paediatric_diabetes_units.get()
+        assert transfer.paediatric_diabetes_unit == unit
+        assert transfer.date_leaving_service == departure
+        assert transfer.reason_leaving_service == (2 if departure else None)
