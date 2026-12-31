@@ -1,58 +1,55 @@
 ---
-title: Code Style
+title: Code style
 reviewers: Dr Marcus Baw, Dr Simon Chapman
 ---
 
-## IDE / Text Editor
+## Check Python changes
 
-We recommend the use of the popular [VSCode](https://code.visualstudio.com/) editor, which has rapidly become the most popular editor in the last few years. It has good support for Python and Django, and additional features such as LiveShare and Azure integration are also helpful.
+After [setting up Docker](docker-setup.md), run these commands from the repository root. They use the version of [Ruff](https://docs.astral.sh/ruff/) pinned in `requirements/requirements.txt` inside the Django container.
 
-The below instructions regarding linting and formatting assume the use of VSCode
-
-## Python (.py) files
-### Linter
-
-We use the PyLint linter. It promotes consistency if all of the team use the same linting and formatting rules.
-
-You may need to install the `pylint_django` plugin and add `--load-plugins=pylint_django` to the PyLintArgs:
-
-- Press ++ctrl+comma++ to enter VSCode's Settings
-
-- Search for `python linting` and scroll down to PyLint
-- Ensure `Python > Linting: Pylint Enabled` is checked
-
-- In `Python > Linting: Pylint Path` write `pylint_django`
-
-- In `Python > Linting Pylint Args` add `--load-plugins=pylint_django`
-
-### Formatter
-
-### Imports
-
-Python imports should be categorised:
-
-```python
-# standard imports
-
-# third party imports
-
-# RCPCH imports
+```bash
+s/lint --check  # Check formatting and lint without rewriting source files
+s/lint          # Format files and apply automatic fixes
 ```
 
-In addition, both packages and individual functions/classes should be listed alphabetically.
+Both commands cover the whole checkout. Review `git diff` after applying fixes, resolve any remaining diagnostics and repeat `s/lint --check`. The PR and deployment workflows run the same check. Avoid running `s/pr-check` in your development checkout: it replaces `envs/.env` and removes Compose volumes.
 
-All of the above measures help to prevent duplicates, ensures tidiness and maintainability, and lets us see easily which of our imports are most reliable and trusted.
+## Python conventions
 
-Further details on RCPCH code style and preferences are found in the [RCPCH Playbook](https://playbook.rcpch.tech/)
+Follow [PEP 8](https://peps.python.org/pep-0008/) and the project settings in `pyproject.toml`. Ruff targets Python 3.12. Its formatter uses double quotes, spaces and an 88-character target. Long lines can remain where the formatter cannot split them; the separate `E501` check is disabled.
 
-## Django Template Files (templates/**/*/.html)
+Group imports in this order, separated by blank lines: standard library, third-party packages, then project imports. Let Ruff sort within each group.
 
-### Linter + Formatter
-We utilise [djlint](https://djlint.com/) for both formatting and linting of template DJANGO files. We recommend the development environment has the [djlint vscode extension](https://marketplace.visualstudio.com/items?itemName=monosans.djlint) installed.
+```python
+from datetime import date
 
-#### Running djlint
-To lint:
-`djlint ./project/npda/templates/* --configuration .djlintrc --lint`
-To reformat (automatically fix) files:
-`djlint ./project/npda/templates/* --configuration .djlintrc --reformat`
+from django.utils import timezone
 
+from project.npda.models import AuditPeriod
+```
+
+| Ruff rules | What they check |
+| --- | --- |
+| `E`, `W`, `F` | Python style, undefined names and unused imports |
+| `I`, `UP` | Import order and syntax for the supported Python version |
+| `B`, `C4` | Common bugs and unnecessary work in comprehensions |
+| `S` | Potential security problems |
+
+Ruff excludes migrations. Check the per-file exceptions in `pyproject.toml` before suppressing a warning. Keep any new exception specific and explain why it is needed. Review naming and type annotations during code review: CI does not run the `N` naming rules or a static type checker.
+
+## Django templates
+
+Use [djLint](https://djlint.com/) for Django HTML. The repository's `.djlintrc` sets two-space indentation, an 80-character line target and custom attributes for HTMX and Alpine. Run these checks manually. Neither `s/lint` nor CI runs djLint.
+
+```bash
+docker compose run --rm --no-deps django djlint project/npda/templates --configuration .djlintrc --lint
+docker compose run --rm --no-deps django djlint project/npda/templates --configuration .djlintrc --check
+```
+
+For a single template, replace the directory with its path. Use `--reformat` in place of `--check` to rewrite it. Review the rendered page after changing whitespace around inline text or template tags.
+
+## VS Code
+
+Install the recommended Ruff and djLint extensions from `.vscode/extensions.json`. The workspace formats Python and Django HTML on save. An explicit Python save also applies Ruff fixes and organises imports. Pylance type checking is off. Run the container checks before pushing, even if the editor reports no issues.
+
+See the [RCPCH Playbook](https://playbook.rcpch.tech/) for wider team conventions.
