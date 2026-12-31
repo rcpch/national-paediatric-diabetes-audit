@@ -6,6 +6,10 @@ Read the [product specifications](spec/README.md) before changing behaviour. For
 
 ---
 
+## Production monitoring
+
+Check the [monitoring guide](documentation/docs/developer/monitoring.md) and [NPDA runbook](https://forum.rcpch.tech/t/257) before changing alerts. Verify the Azure rule and action group separately from email delivery. Use synthetic failures on a disposable target. Check CSV worker health separately after deployments.
+
 ## NPDA team changelog
 
 Review the changelog weekly during active development and after significant deployments. Keep a single **NPDA Changelog** topic in `npda-internal` on the [RCPCH forum](https://forum.rcpch.tech). Add dated replies when there is news for staff.

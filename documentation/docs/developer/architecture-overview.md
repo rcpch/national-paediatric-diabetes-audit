@@ -17,7 +17,7 @@ Access to the cloud services platform is controlled with named accounts througho
 
 ### National Paediatric Diabetes Audit Django Application
 
-The main application is a web application, written in the **Python** language and using the **Django** framework. It is currently served using Azure App Services which is a cloud-based application deployment platform, but in the future we are transitioning to use a more 'traditional' approach, deploying the application and all dependencies to a virtual machine in the cloud.
+The main web application uses **Python** and **Django** and runs on Azure Container Apps. Azure Monitor checks production HTTP server errors independently of Django. See [Production monitoring](monitoring.md) for the alert threshold and its limits.
 
 A secure connection (HTTPS, also known as SSL) is used to access the application from the web, which allows secure logins and prevents private data being intercepted in transit.
 
