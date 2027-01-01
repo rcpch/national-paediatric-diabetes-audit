@@ -1,0 +1,9 @@
+# Only s/test-api loads these extra packages. Build the usual Django image first.
+services:
+  django:
+    image: npda-api-test:built
+    build:
+      dockerfile_inline: |
+        FROM npda-django:built
+        COPY requirements/api-prototype.txt /tmp/api-prototype.txt
+        RUN pip install --no-cache-dir -r /tmp/api-prototype.txt && pip check

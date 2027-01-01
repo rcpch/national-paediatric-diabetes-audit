@@ -22,6 +22,9 @@ docker compose run --rm django pytest -v --create-db --ignore=project/npda/tests
 # Run csv upload tests separately so each batch starts with a clean process
 docker compose run --rm django pytest -v --create-db project/npda/tests/test_csv_upload.py
 
+# Exercise the supplier prototype without installing its dependencies in the app.
+s/test-api --create-db
+
 # Check the build for the Zensical static site (auto-discovers ./mkdocs.yml at the repo root)
 docker compose run --rm zensical zensical build
 

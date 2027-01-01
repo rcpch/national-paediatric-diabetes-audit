@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Run the EPR prototype against a separate test database and test-only URLs.
+set -euo pipefail
+export COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}:docker-compose.api-test.yml"
+docker compose build django
+exec s/test --ds=project.npda.tests.api_tests.settings project/npda/tests/api_tests "$@"
