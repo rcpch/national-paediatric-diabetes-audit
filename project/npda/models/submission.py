@@ -24,6 +24,35 @@ class Submission(models.Model):
 
     objects = SubmissionManager()
 
+    class CSVStatus(models.TextChoices):
+        QUESTIONNAIRE = "questionnaire", "Questionnaire export"
+        PENDING = "pending", "Queued"
+        PROCESSING = "processing", "Processing"
+        FAILED = "failed", "Upload failed"
+        INCOMPLETE = "incomplete", "Missing questionnaire data"
+
+    # Null for normal questionnaires, completed uploads and pre-migration records.
+    csv_status = models.CharField(
+        max_length=16, choices=CSVStatus.choices, null=True, editable=False
+    )
+
+    @property
+    def questionnaire_export(self):
+        return self.csv_status == self.CSVStatus.QUESTIONNAIRE or (
+            self.submission_active
+            and self.csv_file_name
+            == "dummy_csv_to_switch_from_questionnaire_to_csv_upload.csv"
+        )
+
+    @property
+    def upload_in_progress(self):
+        return self.csv_status in (self.CSVStatus.PENDING, self.CSVStatus.PROCESSING)
+
+    def patient_and_visit_counts(self):
+        return self.patients.aggregate(
+            patients=models.Count("pk", distinct=True), visits=models.Count("visit")
+        )
+
     # This was the original field before audit_period was introduced. It remains for compatibility.
     audit_year = models.IntegerField(
         "Audit year",
@@ -56,7 +85,7 @@ class Submission(models.Model):
 
     csv_file = models.BinaryField(
         help_text="CSV file containing the audit data for this submission",
-        null=True,  # submissions that are not active will have their csv file deleted
+        null=True,
     )
 
     csv_file_name = models.CharField(
@@ -137,7 +166,7 @@ class Submission(models.Model):
                 .exclude(pk=patient.pk)
                 .exists()
             )
-            if not duplicate:
+            if not duplicate and not self.upload_in_progress:
                 # Also check other active submissions for this PDU in the same
                 # audit period in case there is more than one (edge case).
                 duplicate = (

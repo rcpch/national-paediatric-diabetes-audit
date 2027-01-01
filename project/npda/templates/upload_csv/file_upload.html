@@ -1,18 +1,26 @@
 {% extends 'base.html' %}
 {% load npda_tags %}
 {% block content %}
-  {% if not perms.npda.can_submit_csv %}
-    <alert class="alert alert-error shadow-lg">
-    <div>
+  {% if not can_upload %}
+    <div id="upload-restriction" class="alert alert-error shadow-lg" role="alert">
       <i class="fa-solid fa-circle-exclamation fa-2xl"></i>
-      <span class="font-bold">You do not have permission to upload CSV files.</span>
-      <p class="text-sm">Please contact your administrator for assistance.</p>
+      {% if not perms.npda.can_submit_csv %}
+        <span class="font-bold">You do not have permission to upload CSV files.</span>
+      {% else %}
+        <span class="font-bold">This audit period is closed for uploads.</span>
+      {% endif %}
     </div>
-    </alert>
   {% endif %}
   <div class="w-full flex flex-col justify-center items-center min-h-fit">
     <div class="container flex flex-col justify-center items-center my-20">
-      <div class="w-6/12 mb-12">
+      {% if replacing_questionnaire and can_upload %}
+        <div class="max-w-2xl px-6 mb-5">
+          <h2 class="text-xl font-bold">First upload after switching from questionnaire</h2>
+          <p>Include every questionnaire patient, all visit dates and any dates and reasons for leaving. For a patient with no visits, leave all visit fields blank.</p>
+          <p>You can export the questionnaire from <a class="underline" href="{% data_url 'pdu-submissions' %}">submission history</a>.</p>
+        </div>
+      {% endif %}
+      <div class="w-full max-w-2xl px-6 mb-12">
         <div role="alert" class="alert border-t-1 border-blue-400 shadow-lg">
           <i class="fa-2xl fa-file-csv fa-solid"></i>
           <div>
@@ -28,9 +36,9 @@
             </button>
           </div>
         </div>
-          <a href="{% data_url 'pdu-download-template' %}?dataset_year=2026"
-            download="npda_template.csv"
-            class="bg-rcpch_light_blue border-rcpch_light_blue btn w-full text-lg text-white focus:bg-rcpch_pink hover:bg-rcpch_dark_blue"><i class="fa-file-arrow-down fa-solid"></i> Download 2026/2027 NPDA CSV template</a>
+          <a href="{% data_url 'pdu-download-template' %}?dataset_year={{ audit_period.get_dataset_year }}"
+             download="npda_template.csv"
+             class="bg-rcpch_dark_blue btn w-full h-auto py-2 text-white hover:bg-rcpch_strong_blue"><i class="fa-file-arrow-down fa-solid"></i> Download CSV template for {{ audit_period.display_name }}</a>
         {% comment %} PZ code and employer alert {% endcomment %}
         <div id="employer-selector">
           {% include 'partials/submission_employer_selector.html' with employers=employers %}
@@ -71,23 +79,23 @@
       <form method="post"
             enctype="multipart/form-data"
             action="{% data_url 'pdu-upload-csv' %}"
-            class="w-6/12 p-8 border-4 border-gray-400 border-dashed"
-            _="on dragover or dragenter halt the event then add .bg-rcpch_light_grey on dragleave or drop remove .bg-rcpch_light_grey on drop halt the event then get event.dataTransfer.files then put it into #upload_input.files then call updateFilename(#upload_input)">
+            class="w-full max-w-2xl p-4 border-4 border-gray-400 border-dashed"
+            {% if can_upload %}_="on dragover or dragenter halt the event then add .bg-rcpch_light_grey on dragleave or drop remove .bg-rcpch_light_grey on drop halt the event then get event.dataTransfer.files then put it into #upload_input.files then call updateFilename(#upload_input)"{% endif %}>
         <p class="font-montserrat text-rcpch_dark_blue mb-4 text-xl font-semibold text-center">
           Drag &amp; drop your NPDA CSV file here, or
         </p>
-        <div class="bg-rcpch_dark_blue flex justify-center items-center px-6 py-4 mb-4">
+        <div class="bg-rcpch_dark_blue flex flex-wrap gap-2 justify-center items-center px-6 py-4 mb-4">
           <label class="font-montserrat px-4 py-2 mr-4 text-white bg-gray-600 cursor-pointer ">
             Choose file
             <input id="upload_input"
                    type="file"
                    name="csv_upload"
                    class="hidden"
-                   {% if not perms.npda.can_submit_csv %}disabled{% endif %}
+                   {% if not can_upload %}disabled aria-describedby="upload-restriction"{% endif %}
                    onchange="updateFilename(this)"
                    accept=".csv" />
           </label>
-          <span id="file-name-display" class="font-montserrat text-white">No file chosen</span>
+          <span id="file-name-display" class="font-montserrat text-white break-all">No file chosen</span>
         </div>
         {% csrf_token %}
         <div class="relative">
@@ -95,6 +103,7 @@
                   class="font-montserrat tooltip-trigger w-full px-4 py-2 text-white bg-gray-400"
                   type="submit"
                   disabled
+                  {% if not can_upload %}aria-describedby="upload-restriction"{% endif %}
                   _="on click remove .hidden from #upload-spinner">
             Submit data
             <span class="loading loading-lg loading-spinner text-rcpch_pink hidden"

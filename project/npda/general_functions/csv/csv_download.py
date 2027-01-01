@@ -1,15 +1,16 @@
 import csv
 import json
+from datetime import date
 from io import StringIO
 
 from django.apps import apps
+from django.db.models import Value
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 
 from ....constants.csv_headings import (
     get_csv_heading_objects_for_year_and_unique_identifier,
 )
-from ....npda.models.visit import Visit
 from ..write_errors_to_xlsx import write_errors_to_xlsx
 
 
@@ -57,58 +58,61 @@ def download_xlsx(request, submission_id):
     return response
 
 
-def export_as_csv(request, submission):
+def questionnaire_csv(submission):
+    """Export every patient, including a single patient-only row if there are no visits."""
     out = StringIO()
-    writer = csv.writer(out, delimiter=",")
-
+    writer = csv.writer(out)
     pz_code = submission.paediatric_diabetes_unit.pz_code
-    is_jersey = pz_code == "PZ248"
-    dataset_year = (
-        submission.audit_period.get_dataset_year() if submission.audit_period else 2021
+    headings = get_csv_heading_objects_for_year_and_unique_identifier(
+        dataset_year=submission.audit_period.get_dataset_year(),
+        unique_identifier="jersey" if pz_code == "PZ248" else "england",
+    )
+    writer.writerow(column["heading"] for column in headings)
+
+    # Both reverse relations are left joins. Each patient has at most one transfer.
+    prefixes = {
+        "Patient": "",
+        "Visit": "visit__",
+        "Transfer": "paediatric_diabetes_units__",
+    }
+    fields = [
+        Value(pz_code)
+        if column["heading"] == "PDU Number"
+        else prefixes[column["model"]] + column["model_field"]
+        for column in headings
+    ]
+    rows = submission.patients.order_by("pk", "visit__pk").values_list(*fields)
+    for row in rows.iterator():
+        # Match the day-first format used by CSV import, including ambiguous dates.
+        writer.writerow(
+            value.strftime("%d/%m/%Y") if isinstance(value, date) else value
+            for value in row
+        )
+    return out.getvalue().encode("utf-8")
+
+
+def save_questionnaire_export(submission):
+    """Keep the questionnaire in the same protected field as uploaded CSV files."""
+    submission.csv_file = questionnaire_csv(submission)
+    submission.csv_file_name = f"questionnaire-{submission.paediatric_diabetes_unit.pz_code}-{submission.audit_period.slug}.csv"
+    submission.csv_status = submission.CSVStatus.QUESTIONNAIRE
+    counts = submission.patient_and_visit_counts()
+    submission.total_unique_patients = counts["patients"]
+    submission.total_unique_visits = counts["visits"]
+    submission.save(
+        update_fields=[
+            "csv_file",
+            "csv_file_name",
+            "csv_status",
+            "total_unique_patients",
+            "total_unique_visits",
+        ]
     )
 
-    unique_identifier = "jersey" if is_jersey else "england"
-    HEADINGS_LIST = get_csv_heading_objects_for_year_and_unique_identifier(
-        dataset_year=dataset_year, unique_identifier=unique_identifier
-    )
 
-    header = [row["heading"] for row in HEADINGS_LIST]
-    writer.writerow(header)
-
-    visits = (
-        Visit.objects.filter(patient__in=submission.patients.all())
-        .select_related("patient")
-        .prefetch_related("patient__paediatric_diabetes_units")
-    )
-
-    for visit in visits:
-        row = []
-        transfer = visit.patient.paediatric_diabetes_units.filter(
-            paediatric_diabetes_unit__pz_code=pz_code
-        ).first()
-
-        for row_heading in HEADINGS_LIST:
-            heading = row_heading["heading"]
-            model = row_heading.get("model")
-            field_name = row_heading.get("model_field")
-
-            match (heading, model):
-                case ("PDU Number", _):
-                    row.append(submission.paediatric_diabetes_unit.pz_code)
-                case (_, "Visit"):
-                    row.append(getattr(visit, field_name))
-                case (_, "Patient"):
-                    row.append(getattr(visit.patient, field_name))
-                case (_, "Transfer"):
-                    row.append(getattr(transfer, field_name))
-                case _:
-                    raise Exception(f"Unknown model: {model}")
-
-        writer.writerow(row)
-
+def export_as_csv(request, submission):
     filename = f"{submission.paediatric_diabetes_unit.pz_code}-{submission.audit_period.display_name()}.csv"
-
-    response = HttpResponse(out.getvalue(), content_type="text/csv")
+    response = HttpResponse(questionnaire_csv(submission), content_type="text/csv")
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
 
     return response

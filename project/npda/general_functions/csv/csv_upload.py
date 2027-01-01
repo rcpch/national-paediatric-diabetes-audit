@@ -15,6 +15,7 @@ from asgiref.sync import sync_to_async
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist
 from django.db import models as django_models
+from django.db import transaction
 from django.utils import timezone
 
 # RCPCH imports
@@ -54,25 +55,17 @@ def create_csv_submission(
     audit_period,
     csv_file_bytes,
     csv_file_name,
-    submission_active,
     user=None,
     ip_address=None,
     new_dataframe=None,
+    patient_only_rows=frozenset(),
 ):
-    old_submission = Submission.objects.filter(
-        paediatric_diabetes_unit=pdu,
-        audit_period=audit_period,
-        submission_active=True,
-    ).first()
-
-    if old_submission:
-        old_submission.submission_active = False
-        old_submission.save()
-
-    # Gather unique patient and visit counts and update the submission
-    patient_count, visit_per_patient_count, total_rows = (
+    """Stage an upload without taking the current submission out of the audit."""
+    patient_count, visit_per_patient_count, visit_count = (
         gather_unique_patient_and_visit_counts(
-            dataframe=new_dataframe, is_jersey=pdu.pz_code == "PZ248"
+            dataframe=new_dataframe,
+            is_jersey=pdu.pz_code == "PZ248",
+            patient_only_rows=patient_only_rows,
         )
     )
 
@@ -84,9 +77,10 @@ def create_csv_submission(
         audit_period=audit_period,
         csv_file=csv_file_bytes,
         csv_file_name=csv_file_name,
-        submission_active=submission_active,
+        submission_active=False,
+        csv_status=Submission.CSVStatus.PENDING,
         total_unique_patients=patient_count,
-        total_unique_visits=total_rows,
+        total_unique_visits=visit_count,
         visit_counts_per_patient=json.dumps(visit_per_patient_count),
     )
 
@@ -100,21 +94,6 @@ def create_csv_submission(
     return submission
 
 
-def tidy_up_old_submissions(pdu, new_submission):
-    all_submissions = Submission.objects.filter(
-        paediatric_diabetes_unit=pdu,
-        audit_year=new_submission.audit_year,  # compatibility
-        audit_period=new_submission.audit_period,
-    )
-
-    for submission in all_submissions:
-        if submission.id != new_submission.id:
-            Patient.objects.filter(submissions=submission).delete()
-
-            submission.submission_active = False
-            submission.save()
-
-
 async def csv_upload(
     dataframe,
     errors_to_return,
@@ -122,6 +101,7 @@ async def csv_upload(
     submission,
     allow_empty_visits=False,
     save_errors_on_submission=True,
+    patient_only_rows=frozenset(),
 ):
     """
     Processes standardised NPDA csv file and persists results in NPDA tables
@@ -215,7 +195,10 @@ async def csv_upload(
         fields = row_to_dict(row, Patient) | row_to_dict(row, Transfer)
 
         form = PatientForm(
-            fields, paediatric_diabetes_unit=pdu, audit_period=submission.audit_period
+            fields,
+            paediatric_diabetes_unit=pdu,
+            audit_period=submission.audit_period,
+            staged_csv=submission.upload_in_progress,
         )
         form.async_validation_results = await validate_patient_async(
             postcode=fields["postcode"],
@@ -343,34 +326,16 @@ async def csv_upload(
     # We only one to create one patient per NHS number (or URN if in Jersey) and we can't create their visits if we fail to save the patient model
     visits_by_patient = dataframe.groupby(identifier_heading, sort=False, dropna=False)
 
-    async def save_patient_and_transfer(
-        patient_form, transfer_fields, patient_row_index
-    ):
-        try:
-            save_errors_and_retain_valid_fields(patient_row_index, patient_form)
-
-            patient = await sync_to_async(lambda: patient_form.save(commit=False))()
-
-            # Throw database level issues not covered by the form (eg missing both nhs_number and urn)
-            patient.clean()
-            await patient.asave()
-
-            if patient:
-                # add the patient to a new Transfer instance
-                transfer_fields["paediatric_diabetes_unit"] = pdu
-                transfer_fields["patient"] = patient
-                await Transfer.objects.acreate(**transfer_fields)
-
-                await submission.patients.aadd(patient)
-
-            return patient
-        except Exception as error:
-            logger.exception(
-                f"Error saving patient for {pdu.pz_code} from {csv_file_name}[{patient_row_index}]: {error}"
-            )
-
-            # Highlight this row didn't save at all (__fatal__ used as a sentinel value to later identify which rows failed to save)
-            errors_to_return[patient_row_index]["__fatal__"].append(str(error))
+    @sync_to_async
+    @transaction.atomic
+    def save_patient_and_transfer(patient_form, transfer_fields, patient_row_index):
+        save_errors_and_retain_valid_fields(patient_row_index, patient_form)
+        patient = patient_form.save(commit=False)
+        patient.clean()
+        patient.save()
+        Transfer.objects.create(patient=patient, **transfer_fields)
+        submission.add_patient(patient)
+        return patient
 
     async def save_visits(patient, visit_forms):
         for visit_form, visit_row_index in visit_forms:
@@ -406,6 +371,8 @@ async def csv_upload(
 
             visit_forms = []
             for _, row in rows.iterrows():
+                if int(row["row_index"]) in patient_only_rows:
+                    continue
                 if allow_empty_visits and pd.isnull(row["Visit/Appointment Date"]):
                     logger.info(
                         f"Missing visit date for {pdu.pz_code} from {csv_file_name}[{row['row_index']}]. Skipping creating visit."
@@ -423,12 +390,19 @@ async def csv_upload(
 
             transfer_fields = get_valid_transfer_fields(patient_row, patient_form)
 
-            patient = await save_patient_and_transfer(
-                patient_form, transfer_fields, first_patient_row_index
-            )
-
-            if patient:
-                await save_visits(patient, visit_forms)
+            try:
+                patient = await save_patient_and_transfer(
+                    patient_form, transfer_fields, first_patient_row_index
+                )
+            except Exception as error:
+                logger.error(
+                    "Could not save patient from CSV row %s", first_patient_row_index
+                )
+                errors_to_return[first_patient_row_index]["__fatal__"].append(
+                    str(error)
+                )
+                return
+            await save_visits(patient, visit_forms)
         except Exception as e:
             # Unexpected!
             logging.exception(
@@ -466,6 +440,6 @@ async def csv_upload(
     # Store the errors to report back to the user in the Data Quality Report
     if errors_to_return and save_errors_on_submission:
         submission.errors = json.dumps(errors_to_return)
-        await submission.asave()
+        await submission.asave(update_fields=["errors"])
 
     return errors_to_return

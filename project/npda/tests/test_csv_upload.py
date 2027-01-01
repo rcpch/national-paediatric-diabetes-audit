@@ -325,7 +325,6 @@ def csv_upload_sync(
         audit_period=audit_period,
         csv_file_bytes=None,
         csv_file_name=None,
-        submission_active=True,
         user=user,
         ip_address=None,
         new_dataframe=dataframe,
@@ -5920,7 +5919,7 @@ def test_uploading_csv_with_pdu_number_missing_leading_pz(
         "pdu-upload-csv-in-progress",
         kwargs={"pz_code": "PZ004", "audit_period": "2025-2026"},
     )
-    assert response.url == redirect_url
+    assert response.url == f"{redirect_url}?submission={Submission.objects.get().pk}"
 
     assert Submission.objects.count() == 1, (
         "Submission should be created for PDU with missing leading PZ"
@@ -5960,7 +5959,7 @@ def test_uploading_csv_with_pdu_number_missing_leading_zeros(
         "pdu-upload-csv-in-progress",
         kwargs={"pz_code": "PZ004", "audit_period": "2025-2026"},
     )
-    assert response.url == redirect_url
+    assert response.url == f"{redirect_url}?submission={Submission.objects.get().pk}"
 
     assert Submission.objects.count() == 1, (
         "Submission should be created for PDU with missing leading zeroes"
@@ -6000,7 +5999,7 @@ def test_uploading_csv_with_pdu_number_ending_in_zero(
         "pdu-upload-csv-in-progress",
         kwargs={"pz_code": "PZ180", "audit_period": "2025-2026"},
     )
-    assert response.url == redirect_url
+    assert response.url == f"{redirect_url}?submission={Submission.objects.get().pk}"
 
     assert Submission.objects.count() == 1, (
         "Submission should be created for PDU with missing leading zeroes"
@@ -6267,7 +6266,7 @@ def test_uploading_csv_with_first_row_missing_pdu_number(
         "pdu-upload-csv-in-progress",
         kwargs={"pz_code": "PZ004", "audit_period": "2025-2026"},
     )
-    assert response.url == redirect_url
+    assert response.url == f"{redirect_url}?submission={Submission.objects.get().pk}"
 
     assert Submission.objects.count() == 1, (
         "Submission should be created for upload where first row is missing PDU number but subsequent rows have correct PDU number"

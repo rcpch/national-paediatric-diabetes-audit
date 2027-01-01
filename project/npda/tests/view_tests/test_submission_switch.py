@@ -8,7 +8,7 @@ questionnaire and CSV upload. These tests ensure that:
   actions, and the submission is left untouched
 - audit team members can switch a CSV submission to a questionnaire submission
   (clearing `csv_file_name`/`csv_file`) and a questionnaire submission to a CSV
-  submission (setting a dummy `csv_file_name`/`csv_file`)
+  submission (saving a questionnaire export)
 - switching a submission that is already in the target state is refused with an
   error message and a redirect back to the submissions list
 - audit team members can switch submissions for PDUs they are not employed at
@@ -37,9 +37,6 @@ SWITCH_ACTIONS = [SWITCH_TO_QUESTIONNAIRE, SWITCH_TO_CSV]
 
 CSV_FILE_NAME = "test_switch.csv"
 CSV_FILE_CONTENTS = b"npda,csv,contents"
-
-# Filename assigned by the view when switching a questionnaire submission to CSV
-DUMMY_CSV_FILE_NAME = "dummy_csv_to_switch_from_questionnaire_to_csv_upload.csv"
 
 # Roles that are not audit team members or superusers
 NON_AUDIT_TEAM_ROLES = [
@@ -254,12 +251,12 @@ def test_audit_team_member_can_switch_questionnaire_submission_to_csv(
     assert response.status_code == 302
     assert response.url == patients_url(ALDER_HEY_PZ_CODE, audit_period)
 
-    # The dummy CSV file details have been set
     submission.refresh_from_db()
-    assert submission.csv_file_name == DUMMY_CSV_FILE_NAME
-    assert bytes(submission.csv_file) == (
-        f"This is a dummy CSV file to switch {ALDER_HEY_PZ_CODE} from questionnaire to CSV upload".encode()
+    assert (
+        submission.csv_file_name
+        == f"questionnaire-{ALDER_HEY_PZ_CODE}-{audit_period.slug}.csv"
     )
+    assert bytes(submission.csv_file).startswith(b"NHS Number,")
 
     assert "Submission switched to CSV successfully." in flash_message_texts(response)
 
@@ -335,7 +332,10 @@ def test_audit_team_member_can_switch_submission_for_another_pdu(
             assert gosh_submission.csv_file_name is None
             assert gosh_submission.csv_file is None
         case "switch-to-csv":
-            assert gosh_submission.csv_file_name == DUMMY_CSV_FILE_NAME
+            assert (
+                gosh_submission.csv_file_name
+                == f"questionnaire-{GOSH_PZ_CODE}-{audit_period.slug}.csv"
+            )
 
 
 @pytest.mark.parametrize("action", SWITCH_ACTIONS)
@@ -375,4 +375,7 @@ def test_superuser_can_switch_submission(
             assert submission.csv_file_name is None
             assert submission.csv_file is None
         case "switch-to-csv":
-            assert submission.csv_file_name == DUMMY_CSV_FILE_NAME
+            assert (
+                submission.csv_file_name
+                == f"questionnaire-{ALDER_HEY_PZ_CODE}-{audit_period.slug}.csv"
+            )

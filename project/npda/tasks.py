@@ -4,10 +4,10 @@ import logging
 from asgiref.sync import async_to_sync
 from celery import shared_task
 
-from project.npda.general_functions.csv import (
-    csv_parse,
-    csv_upload,
-    tidy_up_old_submissions,
+from project.npda.general_functions.csv import csv_parse, csv_upload
+from project.npda.general_functions.csv.csv_replacement import (
+    activate_csv_submission,
+    reject_upload,
 )
 from project.npda.models.paediatric_diabetes_unit import PaediatricDiabetesUnit
 from project.npda.models.submission import Submission
@@ -24,41 +24,34 @@ def test_task():
         logger.info(f"\t{pdu.lead_organisation_name} [{pdu.pz_code}]")
 
 
-@shared_task
-def upload_csv_task(submission_id):
-    logger.info("Hello from the Celery upload csv task!")
+# An old worker must never run its unconditional delete on a staged upload.
+@shared_task(name="project.npda.tasks.upload_staged_csv")
+def upload_csv_task(submission_id, previous_submission_id):
+    # Claim a queued file once, even if the broker redelivers the task.
+    claimed = Submission.objects.filter(
+        pk=submission_id,
+        submission_active=False,
+        csv_status=Submission.CSVStatus.PENDING,
+    ).update(csv_status=Submission.CSVStatus.PROCESSING)
+    if not claimed:
+        return
 
-    submission = Submission.objects.get(id=submission_id)
-
-    logger.info(f"This is the submission to process: {submission} [{submission.id}]")
-
-    # Determine the dataset year from the CSV data (use integer year)
+    submission = Submission.objects.select_related(
+        "paediatric_diabetes_unit", "audit_period"
+    ).get(pk=submission_id)
     try:
-        dataset_year = submission.audit_period.get_dataset_year()
-    except Exception:
-        # Fallback to 2021 for safety
-        logger.exception(
-            "Failed to determine audit year from submission.audit_period; defaulting to 2021"
+        parsed_csv = csv_parse(
+            io.BytesIO(submission.csv_file),
+            dataset_year=submission.audit_period.get_dataset_year(),
         )
-        dataset_year = 2021
-
-    # CSV parsing errors are done inline in the route that handles the file upload
-    parsed_csv = csv_parse(io.BytesIO(submission.csv_file), dataset_year=dataset_year)
-
-    csv_upload_sync = async_to_sync(csv_upload)
-
-    csv_upload_sync(
-        dataframe=parsed_csv.df,
-        errors_to_return=parsed_csv.errors_to_return,
-        csv_file_name=submission.csv_file_name,
-        submission=submission,
-    )
-
-    logger.info(f"Processed submission {submission.id}. Activating it now")
-    submission.submission_active = True
-    submission.save()
-
-    tidy_up_old_submissions(
-        pdu=submission.paediatric_diabetes_unit,
-        new_submission=submission,
-    )
+        async_to_sync(csv_upload)(
+            dataframe=parsed_csv.df,
+            errors_to_return=parsed_csv.errors_to_return,
+            csv_file_name=submission.csv_file_name,
+            submission=submission,
+            patient_only_rows=parsed_csv.patient_only_rows,
+        )
+        activate_csv_submission(submission, previous_submission_id)
+    except Exception:
+        reject_upload(submission)
+        raise
