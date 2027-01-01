@@ -6,6 +6,8 @@ The unit's active submission stays in use until the CSV worker accepts the repla
 
 The export contains one row per visit. A patient with no visits gets one row with their patient and leaving details and all visit fields blank. NPDA imports that row without creating a visit. A row with any visit data still goes through visit validation, even if the date is missing or invalid.
 
+Every patient's transfer must belong to the submitting unit. If a transfer is missing or belongs to a different unit, NPDA stops the export or switch so staff can resolve the discrepancy. For older submissions that record only the audit start year, the selected audit period must match that year.
+
 The first CSV after switching must include every questionnaire patient, each of their visits by date (including repeated dates), and any recorded dates and reasons for leaving. NPDA compares the saved records using NHS numbers, or unique reference numbers in Jersey. Additional patients and visits are allowed. The check does not compare every clinical measurement. The unit must review any changes to those values.
 
 For example, if two patients are copied from the previous year and only one has a visit, the export includes both patients. A file containing just the visit will fail. The unit can download the questionnaire, reconcile the file and try again. Staff should never invent a visit to get a file accepted.

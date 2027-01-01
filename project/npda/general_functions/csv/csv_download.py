@@ -4,6 +4,7 @@ from datetime import date
 from io import StringIO
 
 from django.apps import apps
+from django.core.exceptions import PermissionDenied
 from django.db.models import Value
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -81,8 +82,15 @@ def questionnaire_csv(submission):
         else prefixes[column["model"]] + column["model_field"]
         for column in headings
     ]
-    rows = submission.patients.order_by("pk", "visit__pk").values_list(*fields)
-    for row in rows.iterator():
+    rows = submission.patients.order_by("pk", "visit__pk").values_list(
+        "paediatric_diabetes_units__paediatric_diabetes_unit_id", *fields
+    )
+    for unit_id, *row in rows.iterator():
+        # Filtering out an inconsistent transfer would silently omit the patient.
+        if unit_id != submission.paediatric_diabetes_unit_id:
+            raise PermissionDenied(
+                "Cannot verify the unit for every questionnaire patient."
+            )
         # Match the day-first format used by CSV import, including ambiguous dates.
         writer.writerow(
             value.strftime("%d/%m/%Y") if isinstance(value, date) else value

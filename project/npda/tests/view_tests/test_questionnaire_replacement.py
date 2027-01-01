@@ -19,6 +19,7 @@ from project.npda.tasks import upload_csv_task
 from project.npda.tests.constants_for_tests import ALDER_HEY_PZ_CODE
 from project.npda.tests.factories.patient_factory import PatientFactory
 from project.npda.tests.factories.visit_factory import VisitFactory
+from project.npda.tests.model_tests.test_submissions import GOSH_PZ_CODE
 from project.npda.tests.UserDataClasses import (
     AUDIT_CENTRE_COORDINATOR,
     AUDIT_CENTRE_READER,
@@ -248,6 +249,35 @@ def test_upload_controls_and_permissions(client, questionnaire):
     assert not Submission.objects.filter(
         audit_period=old.audit_period, submission_active=False
     ).exists()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_inconsistent_transfer_blocks_export_and_switch(client, questionnaire, missing):
+    _, old, _, second = questionnaire
+    transfer = Transfer.objects.filter(patient=second)
+    if missing:
+        transfer.delete()
+    else:
+        other = create_submission(old.audit_period, GOSH_PZ_CODE)
+        transfer.update(paediatric_diabetes_unit=other.paediatric_diabetes_unit)
+    assert action(client, old, "download-data").status_code == 403
+    login(client, RCPCH_AUDIT_TEAM)
+    assert action(client, old, "switch-to-csv").status_code == 403
+    old.refresh_from_db()
+    assert old.submission_active and not old.csv_file_name and not old.csv_file
+    assert old.patients.count() == 2
+
+
+def test_legacy_questionnaire_must_match_selected_year(client, questionnaire):
+    previous, old, _, _ = questionnaire
+    expected = action(client, old, "download-data").content
+    Submission.objects.filter(pk=old.pk).update(audit_period=None)
+    assert action(client, old, "download-data").content == expected
+    assert Submission.objects.get(pk=old.pk).audit_period_id is None
+    response = client.post(
+        url(previous), {"submit-data": "download-data", "audit_id": old.pk}
+    )
+    assert response.status_code == 403
 
 
 @pytest.mark.parametrize("omission", ["patient", "visit", "leaving"])

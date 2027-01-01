@@ -229,10 +229,12 @@ class SubmissionsListView(
     def get_submission_checking_permission(self, user, submission_id):
         submission = Submission.objects.get(pk=submission_id)
 
-        if (
-            submission.audit_period_id
-            and submission.audit_period_id != self.audit_period.pk
-        ):
+        if submission.audit_period_id is None:
+            # Legacy submissions only recorded the start year. Use the selected
+            # period for this request without changing the stored submission.
+            if submission.audit_year == self.audit_period.start_date.year:
+                submission.audit_period = self.audit_period
+        if submission.audit_period_id != self.audit_period.pk:
             raise PermissionDenied("Select the submission's audit period first.")
         if (
             user.has_perm("npda.can_access_all_pdus")
