@@ -14,6 +14,7 @@
     </h1>
     <span class="label-text text-rcpch_dark_blue font-semibold flex flex-row items-center">
       <input type="checkbox"
+             id="show-questionnaire-exports"
              class="toggle text-rcpch_dark_blue font-semibold checked:bg-rcpch_pink checked:border-rcpch_pink checked:text-rcpch_pink"
              name="toggle_inactive_submissions"
              hx-trigger="change"
@@ -23,7 +24,7 @@
              hx-post="{% data_url 'pdu-submissions' %}"
              hx-include="this"
              hx-target="#submissions_table" />
-      <label class="label cursor-pointer">Show inactive submissions</label>
+      <label for="show-questionnaire-exports" class="label cursor-pointer">Show previous questionnaire exports</label>
     </span>
   {% endif %}
   {% if submissions %}
@@ -63,10 +64,11 @@
                   <td>{{ submission.submission_by }}</td>
                   <td>{{ submission.audit_year }}</td>
                   <td>
-                    <div class="tooltip"
-                         data-tip="Total of {{ submission.patient_count|default:"?" }} patients uploaded in this submission">
-                      {{ submission.patient_count|default:"?" }}
-                    </div>
+                    {% if submission.submission_active %}
+                      {{ submission.patient_count }}
+                    {% else %}
+                      {{ submission.total_unique_patients|default_if_none:"?" }}
+                    {% endif %}
                   </td>
                   <td>
                     {% if submission.submission_active %}
@@ -81,7 +83,7 @@
                       {% endif %}
                     {% else %}
                       <span class="bg-rcpch_dark_blue py-0.25 px-1 mx-1 my-1 text-sm font-semibold text-white">
-                        <small>INACTIVE</small>
+                        <small>{{ submission.get_csv_status_display|default:"INACTIVE" }}</small>
                       </span>
                     {% endif %}
                   </td>
@@ -95,7 +97,7 @@
                       <!-- Pop up which shows data protection guidance for original data download or CSV export -->
                       {% include 'partials/page_elements/original_data_popup.html' %}
                       <!-- data quality report only visible for PDU view -->
-                      {% if submission.csv_file_name and perms.npda.can_download_csv %}
+                      {% if submission.csv_file_name and not submission.questionnaire_export and perms.npda.can_download_csv %}
                         <div class="join join-vertical grow items-center lg:join-horizontal">
                           <div class="h-full flex grow items-center px-2 text-white bg-gray-400">
                             <i class="fa-download fas mr-1"></i> Download:
@@ -142,8 +144,15 @@
                           </button>
                         {% endif %}
                       {% endif %}
+                    {% elif submission.questionnaire_export and perms.npda.can_download_csv %}
+                      {% include 'partials/page_elements/original_data_popup.html' %}
+                      <button type="button"
+                              class="btn btn-sm bg-rcpch_dark_blue font-semibold text-white rounded-none h-auto"
+                              onclick="original_data_modal_{{submission.pk}}.showModal()">
+                        Download questionnaire CSV
+                      </button>
                     {% else %}
-                      {% if perms.npda.delete_submission %}
+                      {% if perms.npda.delete_submission and not submission.upload_in_progress and not submission.questionnaire_export %}
                         {% comment %}only those with permission can see this button{% endcomment %}
                         <form method="post"
                                 action="{% data_url 'pdu-submissions' %}"
@@ -170,7 +179,6 @@
                     {% endif %}
                   </td>
                 </tr>
-              </tr>
             {% endfor %}
           </tbody>
           <tfoot>

@@ -1,55 +1,12 @@
 {% load npda_tags %}
-<div class="max-w-2xl mx-auto px-6">
-  <h1 class="text-4xl font-bold text-center mb-5 font-montserrat">
-    Upload Complete
-  </h1>
-  {% if timeout %}
-    <div class="mb-10 text-4xl font-bold text-center font-montserrat font-semibold">
-      Upload timed out!
-    </div>
-    <div class="flex justify-center items-center mb-10">
-      <i class="fa-solid fa-bell text-rcpch_orange" style="font-size: 8rem"></i>
-    </div>
-  {% else %}
-    <div class="mb-10 text-4xl font-bold text-center font-montserrat font-semibold">
-      Upload completed successfully!
-    </div>
-    <div class="flex justify-center items-center mb-10">
-      <i class="fa-solid fa-circle-check text-rcpch_light_blue"
-         style="font-size: 8rem"></i>
-    </div>
+<div class="max-w-2xl mx-auto px-6 space-y-4" role="status">
+  <h1 class="text-2xl font-bold">Upload complete</h1>
+  <p>NPDA saved {{ patients_so_far }} patient{{ patients_so_far|pluralize }} and {{ visits_so_far }} visit{{ visits_so_far|pluralize }}.</p>
+  {% if unsaved_patients or unsaved_visits %}
+    <p class="font-semibold">
+      NPDA could not save {{ unsaved_patients }} patient{{ unsaved_patients|pluralize }} and {{ unsaved_visits }} visit{{ unsaved_visits|pluralize }}. Check the data quality report.
+    </p>
   {% endif %}
-  <div class="max-w-lg mx-auto px-12">
-    <div class="text-xl text-left font-montserrat space-y-4 bg-gray-50 p-8 rounded-lg shadow-sm mb-8">
-      {% if timeout %}
-        <p class="text-rcpch_orange">
-          Your upload has taken too long to process, though some data has still been saved. Please try again later or contact the NPDA team for assistance.
-        </p>
-      {% endif %}
-      {% if unsaved_patients or unsaved_visits %}
-        <p class="text-rcpch_orange">
-          {% if unsaved_patients %}
-            {{unsaved_patients}} patient{{ unsaved_patients|pluralize }} with {{unsaved_visits}} row{{ unsaved_visits|pluralize }}
-          {% else %}
-            {{unsaved_visits}} row{{ unsaved_visits|pluralize }}
-          {% endif %}
-
-          failed to save entirely due to data quality issues. Please check the data quality report for more information.
-        </p>
-      {% endif %}
-    <p>
-        {{patients_so_far}} patient{{ patients_so_far|pluralize }} from {{visits_so_far}} of {{total_rows}} row{{ total_rows|pluralize }} have been successfully uploaded, processed and saved in NPDA.
-    </p>
-    <p>
-      Your original CSV has been archived and can be downloaded from the
-      <a href="{% data_url 'pdu-submissions' %}"
-         class="text-rcpch_light_blue underline">Submissions</a>
-      page.
-    </p>
-  </div>
-</div>
-<div class="flex justify-center mt-16">
-  <a class="btn rcpch-light-blue-btn" href="{% data_url 'pdu-patients' %}">
-    View Patients
-  </a>
+  <p>You can download your original CSV from <a href="{% data_url 'pdu-submissions' %}" class="text-rcpch_dark_blue underline">submission history</a>.</p>
+  <a class="btn bg-rcpch_dark_blue text-white hover:bg-rcpch_strong_blue" href="{% data_url 'pdu-patients' %}">View patients</a>
 </div>

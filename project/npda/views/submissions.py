@@ -46,6 +46,7 @@ from ..general_functions.csv import (
     download_csv_file,
     download_xlsx,
     export_as_csv,
+    save_questionnaire_export,
 )
 from ..general_functions.patient_report.queries import (
     all_pdus_age_map_data,
@@ -87,18 +88,23 @@ class SubmissionsListView(
     permission_required = "npda.view_submission"
     permission_denied_message = "You do not have permission to view submissions."
 
-    def get_queryset(self) -> Iterable[Any]:
+    def get_queryset(self, *, include_questionnaires=False) -> Iterable[Any]:
         base_args = {
             "audit_period": self.audit_period,
             "paediatric_diabetes_unit": self.pdu,
         }
 
-        if self.request.user.has_perm("npda.can_access_all_pdus"):
+        national = self.request.user.has_perm("npda.can_access_all_pdus")
+        if national:
             del base_args["paediatric_diabetes_unit"]
-            # Don't show inactive submissions to admins, it makes the page very heavy
-            base_args["submission_active"] = True
 
-        base_queryset = self.model.objects.filter(**base_args)
+        base_queryset = self.model.objects.filter(**base_args).defer("csv_file")
+        if national:
+            # Keep the national view bounded even when recovering a questionnaire.
+            visible = Q(submission_active=True)
+            if include_questionnaires:
+                visible |= Q(csv_status=Submission.CSVStatus.QUESTIONNAIRE)
+            base_queryset = base_queryset.filter(visible)
 
         # Avoid N+1 query problem, especially painful on national view
         final = base_queryset.select_related(
@@ -223,9 +229,16 @@ class SubmissionsListView(
     def get_submission_checking_permission(self, user, submission_id):
         submission = Submission.objects.get(pk=submission_id)
 
+        if submission.audit_period_id is None:
+            # Legacy submissions only recorded the start year. Use the selected
+            # period for this request without changing the stored submission.
+            if submission.audit_year == self.audit_period.start_date.year:
+                submission.audit_period = self.audit_period
+        if submission.audit_period_id != self.audit_period.pk:
+            raise PermissionDenied("Select the submission's audit period first.")
         if (
             user.has_perm("npda.can_access_all_pdus")
-            or submission.paediatric_diabetes_unit in user.organisation_employers.all()
+            or submission.paediatric_diabetes_unit_id == self.pdu.pk
         ):
             return submission
 
@@ -259,20 +272,15 @@ class SubmissionsListView(
         if request.htmx:
             # HTMX request
             template = "partials/submission_history.html"
-            queryset = self.get_queryset().order_by("-submission_date")
-            toggle_result = request.POST.get("toggle_inactive_submissions", "off")
-
-            # If toggle is OFF (not submitted/unchecked), only show active submissions
-            # If toggle is ON (checked), show all submissions
-            if toggle_result != "on":
-                toggle_result = "off"
-            else:
-                toggle_result = "on"  # Keep it "on" if it was sent as "on"
-                queryset = queryset.filter(submission_active=True)
-
+            show_exports = request.POST.get("toggle_inactive_submissions") == "on"
+            queryset = self.get_queryset(include_questionnaires=show_exports).order_by(
+                "-submission_date"
+            )
             self.object_list = queryset
             context = self.get_context_data(object_list=self.object_list)
-            context["toggle_inactive_submissions"] = toggle_result
+            context["toggle_inactive_submissions"] = request.POST.get(
+                "toggle_inactive_submissions", "off"
+            )
             return render(request=request, template_name=template, context=context)
 
         button_name = request.POST.get("submit-data")
@@ -289,7 +297,10 @@ class SubmissionsListView(
                 request.user, submission_id
             )
 
-            # check if the submission is active - if so, do not allow deletion, and return an error message
+            if submission.upload_in_progress or submission.questionnaire_export:
+                raise PermissionDenied(
+                    "Cannot delete a pending upload or questionnaire export."
+                )
             if submission.submission_active:
                 self.object_list = self.get_queryset()
                 context = self.get_context_data(object_list=self.object_list)
@@ -304,22 +315,7 @@ class SubmissionsListView(
             # then delete the submission itself
             submission.delete()
 
-            # set the submission_active flag to True for the most recent submission
-            # for the same PDU and audit period/year.
-            reactivation_queryset = Submission.objects.filter(
-                paediatric_diabetes_unit=submission.paediatric_diabetes_unit,
-                audit_year=submission.audit_year,
-            )
-            if submission.audit_period_id is not None:
-                reactivation_queryset = reactivation_queryset.filter(
-                    audit_period=submission.audit_period
-                )
-
-            if reactivation_queryset.exists():
-                new_first = reactivation_queryset.order_by("-submission_date").first()
-                if new_first is not None:
-                    new_first.submission_active = True
-                    new_first.save()
+            # Deleting history must never activate a failed or unfinished upload.
             messages.success(request, "Cohort submission deleted successfully")
 
         if button_name == "download-data":
@@ -331,10 +327,11 @@ class SubmissionsListView(
             submission = self.get_submission_checking_permission(
                 request.user, submission_id
             )
-            if submission.csv_file_name:
-                return download_csv_file(request, submission.id)
-            else:
+            if not submission.csv_file_name or (
+                submission.questionnaire_export and submission.submission_active
+            ):
                 return export_as_csv(request, submission)
+            return download_csv_file(request, submission.id)
 
         if button_name == "download-report":
             # check if the user has permission to download submissions
@@ -345,6 +342,8 @@ class SubmissionsListView(
             submission = self.get_submission_checking_permission(
                 request.user, submission_id
             )
+            if submission.questionnaire_export or not submission.csv_file_name:
+                raise PermissionDenied("A quality report requires an uploaded CSV.")
             return download_xlsx(request, submission.id)
 
         if button_name == "start-questionnaire-submission":
@@ -387,6 +386,13 @@ class SubmissionsListView(
                 patient.pk = None
 
             with transaction.atomic():
+                PaediatricDiabetesUnit.objects.select_for_update().get(pk=self.pdu.pk)
+                if Submission.objects.get_submission_for_request(
+                    self.pdu, self.audit_period
+                ):
+                    raise PermissionDenied(
+                        "This audit period already has an active submission."
+                    )
                 next_submission = Submission.objects.create(
                     paediatric_diabetes_unit=self.pdu,
                     audit_period=self.audit_period,
@@ -416,72 +422,50 @@ class SubmissionsListView(
                 audit_period=self.audit_period.slug,
             )
 
-        if button_name == "switch-to-questionnaire":
+        if button_name in ("switch-to-questionnaire", "switch-to-csv"):
             if not request.user.has_perm("npda.can_override_data_upload_rules"):
                 raise PermissionDenied(
                     "You do not have permission to switch submission type.",
                 )
 
-            submission = self.get_submission_checking_permission(
-                request.user, submission_id
-            )
-            if not submission.csv_file_name:
-                messages.error(
-                    request,
-                    "This submission is already a questionnaire submission.",
+            if not self.audit_period.is_allowed_to_edit(request.user):
+                raise PermissionDenied("This audit period is closed.")
+            to_csv = button_name == "switch-to-csv"
+            target = "CSV" if to_csv else "questionnaire"
+            with transaction.atomic():
+                submission = (
+                    Submission.objects.select_for_update()
+                    .filter(
+                        pk=submission_id,
+                        submission_active=True,
+                        paediatric_diabetes_unit=self.pdu,
+                        audit_period=self.audit_period,
+                    )
+                    .first()
                 )
-                return redirect(
-                    "pdu-submissions",
-                    pz_code=self.pdu.pz_code,
-                    audit_period=self.audit_period.slug,
-                )
-
-            # Switch to questionnaire submission by clearing the csv_file_name
-            submission.csv_file_name = None
-            submission.csv_file = None
-            submission.save()
-
-            messages.success(
-                request,
-                "Submission switched to questionnaire successfully.",
-            )
-            return redirect(
-                "pdu-patients",
-                pz_code=self.pdu.pz_code,
-                audit_period=self.audit_period.slug,
-            )
-
-        if button_name == "switch-to-csv":
-            if not request.user.has_perm("npda.can_override_data_upload_rules"):
-                raise PermissionDenied(
-                    "You do not have permission to switch submission type.",
-                )
-
-            submission = self.get_submission_checking_permission(
-                request.user, submission_id
-            )
-            if submission.csv_file_name:
-                messages.error(
-                    request,
-                    "This submission is already a CSV submission.",
-                )
-                return redirect(
-                    "pdu-submissions",
-                    pz_code=self.pdu.pz_code,
-                    audit_period=self.audit_period.slug,
-                )
-
-            # Switch to CSV submission by setting the csv_file_name to a default value
-            submission.csv_file_name = (
-                "dummy_csv_to_switch_from_questionnaire_to_csv_upload.csv"
-            )
-            submission.csv_file = f"This is a dummy CSV file to switch {self.pdu.pz_code} from questionnaire to CSV upload".encode()
-            submission.save()
-
-            messages.success(
-                request,
-                "Submission switched to CSV successfully.",
-            )
+                if not submission:
+                    raise PermissionDenied(
+                        "Only the current submission can be switched."
+                    )
+                if bool(submission.csv_file_name) == to_csv:
+                    messages.error(
+                        request, f"This submission is already a {target} submission."
+                    )
+                    return redirect(
+                        "pdu-submissions",
+                        pz_code=self.pdu.pz_code,
+                        audit_period=self.audit_period.slug,
+                    )
+                if to_csv:
+                    save_questionnaire_export(submission)
+                else:
+                    submission.csv_file_name = None
+                    submission.csv_file = None
+                    submission.csv_status = None
+                    submission.save(
+                        update_fields=["csv_file", "csv_file_name", "csv_status"]
+                    )
+            messages.success(request, f"Submission switched to {target} successfully.")
             return redirect(
                 "pdu-patients",
                 pz_code=self.pdu.pz_code,
@@ -532,10 +516,20 @@ def upload_csv(request, audit_period, pdu):
             )
         )
 
+    can_submit = request.user.has_perm("npda.can_submit_csv")
+    period_editable = audit_period.is_allowed_to_edit(request.user)
+    upload_context = {
+        "pdu": pdu,
+        "audit_period": audit_period,
+        "can_upload": can_submit and period_editable,
+        "replacing_questionnaire": previous_submission
+        and previous_submission.questionnaire_export,
+    }
     if request.method == "POST":
-        has_perm = request.user.has_perm("npda.can_submit_csv")
-        if not has_perm:
+        if not can_submit:
             raise PermissionDenied("You do not have permission to upload CSV files.")
+        if not period_editable:
+            raise PermissionDenied(f"Upload is closed for {audit_period}.")
 
         user_csv = request.FILES.get("csv_upload")
         if user_csv is None:
@@ -587,6 +581,7 @@ def upload_csv(request, audit_period, pdu):
                 request,
                 "upload_csv/file_upload.html",
                 context={
+                    **upload_context,
                     "csv_and_template_columns": list(
                         itertools.zip_longest(
                             parsed_csv.template_columns, parsed_csv.df.columns
@@ -612,6 +607,8 @@ def upload_csv(request, audit_period, pdu):
         # Gracefully handle missing values in the "PDU Number" column
         unique_pdu_numbers = parsed_csv.df["PDU Number"].dropna().unique()
 
+        if len(unique_pdu_numbers) == 0:
+            return upload_error("Enter the PDU Number in the CSV file and try again.")
         if len(unique_pdu_numbers) > 1:
             message = f"CSV file contains multiple PDU Numbers: {', '.join(unique_pdu_numbers)}. Please upload a file containing data for a single PDU only."
             return upload_error(message)
@@ -619,56 +616,52 @@ def upload_csv(request, audit_period, pdu):
         # 1316 - Twinkle/Diamond outputs PDU number without leading PZ and zeros
         expected_pdu_number = pdu.pz_code[2:].lstrip("0")
 
-        if len(unique_pdu_numbers) > 0:
-            pdu_number_in_csv = unique_pdu_numbers[0]
-
-            if pdu_number_in_csv.startswith("PZ"):
-                pdu_number_in_csv = pdu_number_in_csv[2:]
-
-            # 1464 - Twinkle outputs PDU number as a decimal (e.g. "180.0")
-            if pdu_number_in_csv.endswith(".0"):
-                pdu_number_in_csv = pdu_number_in_csv[:-2]
-
-            pdu_number_in_csv = pdu_number_in_csv.lstrip("0")
-        else:
-            pdu_number_in_csv = None
+        # 1464 - Twinkle outputs PDU number as a decimal (e.g. "180.0")
+        pdu_number_in_csv = (
+            unique_pdu_numbers[0].removeprefix("PZ").removesuffix(".0").lstrip("0")
+        )
 
         if pdu_number_in_csv != expected_pdu_number:
             message = f"PDU Number in CSV file ({unique_pdu_numbers[0]}) does not match the PDU you are looking at ({pdu.pz_code}). Please upload a file with the correct PDU Number."
             return upload_error(message)
-
-        if not audit_period.is_open and not request.user.has_perm(
-            "npda.can_edit_closed_audit_periods"
-        ):
-            raise PermissionDenied(f"Upload is closed for {audit_period}.")
 
         new_submission = create_csv_submission(
             pdu=pdu,
             audit_period=audit_period,
             csv_file_bytes=user_csv_bytes,
             csv_file_name=user_csv_filename,
-            # The celery task will flip it to active once complete
-            submission_active=False,
             user=request.user,
             ip_address=get_client_ip(request),
             new_dataframe=parsed_csv.df,
+            patient_only_rows=parsed_csv.patient_only_rows,
         )
 
-        upload_csv_task.delay(new_submission.id)
+        try:
+            upload_csv_task.delay(
+                new_submission.pk,
+                previous_submission.pk if previous_submission else None,
+            )
+        except Exception:
+            logger.exception("Could not queue CSV submission %s", new_submission.pk)
+            if Submission.objects.filter(
+                pk=new_submission.pk, csv_status=Submission.CSVStatus.PENDING
+            ).update(csv_status=Submission.CSVStatus.FAILED):
+                return upload_error("The upload could not start. Please try again.")
 
         save_csv_uploading_user_to_visitactivity(request=request)
 
-        return redirect(
+        progress_url = reverse(
             "pdu-upload-csv-in-progress",
-            pz_code=pdu.pz_code,
-            audit_period=audit_period.slug,
+            kwargs={"pz_code": pdu.pz_code, "audit_period": audit_period.slug},
+            query={"submission": new_submission.pk},
         )
+        return redirect(progress_url)
 
     return render(
         request,
         "upload_csv/file_upload.html",
         context={
-            "pdu": pdu,
+            **upload_context,
             "breadcrumbs": data_breadcrumbs(
                 pdu,
                 audit_period,
@@ -684,50 +677,47 @@ def upload_csv(request, audit_period, pdu):
 @login_and_otp_required()
 @check_data_permissions()
 def upload_csv_in_progress(request, audit_period, pdu):
-    last_submission = (
-        Submission.objects.filter(
-            paediatric_diabetes_unit=pdu, audit_period=audit_period
+    if not request.user.has_perm("npda.can_submit_csv"):
+        raise PermissionDenied("You do not have permission to upload CSV files.")
+    submissions = Submission.objects.filter(
+        paediatric_diabetes_unit=pdu, audit_period=audit_period
+    ).defer("csv_file", "errors", "visit_counts_per_patient")
+    # Keep each tab on its own upload, even when another editor retries.
+    upload_id = request.GET.get("submission")
+    if upload_id is not None:
+        if not upload_id.isascii() or not upload_id.isdecimal() or len(upload_id) > 18:
+            raise PermissionDenied("Invalid submission.")
+        last_submission = submissions.filter(pk=upload_id).first()
+    else:
+        last_submission = submissions.order_by("-pk").first()
+
+    if (
+        not last_submission
+        or last_submission.total_unique_patients is None
+        or not last_submission.csv_file_name
+        or last_submission.questionnaire_export
+    ):
+        return redirect(
+            "pdu-patients", pz_code=pdu.pz_code, audit_period=audit_period.slug
         )
-        .order_by("-submission_date")
-        .first()
+    superseded = (
+        not last_submission.submission_active
+        and submissions.filter(pk__gt=last_submission.pk).exists()
     )
-
-    seconds_since_submission = (
-        datetime.now(UTC) - last_submission.submission_date
-    ).seconds
-
-    timeout = seconds_since_submission > 120
+    timeout = (
+        last_submission.upload_in_progress
+        and (datetime.now(UTC) - last_submission.submission_date).total_seconds() > 120
+    )
 
     total_patients = last_submission.total_unique_patients
     total_rows = last_submission.total_unique_visits
-    patients_so_far = Patient.objects.filter(submissions=last_submission).count()
-    visits_so_far = Patient.objects.filter(submissions=last_submission).aggregate(
-        Count("visit")
-    )["visit__count"]
-    unsaved_patients = total_patients - patients_so_far
-    unsaved_visits = total_rows - visits_so_far
-    # The celery task flips submission_active to True once csv_upload has
-    # finished, even if some rows failed validation and were not saved.
-    # The row counts alone can never match the CSV totals in that case, so the
-    # flag is the primary completion signal; the counts and the timeout below
-    # remain as fallbacks (e.g. if the task crashes).
-    upload_complete = last_submission.submission_active or (
-        total_rows == visits_so_far and total_patients == patients_so_far
-    )
-    csv_file_name = last_submission.csv_file_name
-    if timeout:
-        upload_complete = True  # if timeout, we assume the upload is complete as this triggers redirect to upload_complete template
-        if not last_submission:
-            # here there is an error with the headers or the csv file is empty
-            # we return an error message to the user and redirect them to the patients page
-            messages.error(
-                request,
-                "The upload has timed out. Please try again.",
-            )
-            return redirect("patients")
-
+    totals = last_submission.patient_and_visit_counts()
+    patients_so_far = totals["patients"]
+    visits_so_far = totals["visits"]
     context = {
-        "csv_file_name": csv_file_name,
+        "upload_id": last_submission.pk,
+        "superseded": superseded,
+        "csv_file_name": last_submission.csv_file_name,
         "patients_so_far": patients_so_far,
         "visits_so_far": visits_so_far,
         "total_patients": total_patients,
@@ -735,10 +725,14 @@ def upload_csv_in_progress(request, audit_period, pdu):
         "patient_progress": patients_so_far / total_patients * 100
         if total_patients
         else 0,
-        "upload_complete": upload_complete,
+        "upload_complete": last_submission.submission_active,
+        "upload_failed": not last_submission.submission_active
+        and not last_submission.upload_in_progress,
+        "missing_questionnaire_data": last_submission.csv_status
+        == Submission.CSVStatus.INCOMPLETE,
         "timeout": timeout,
-        "unsaved_patients": unsaved_patients,
-        "unsaved_visits": unsaved_visits,
+        "unsaved_patients": max(0, total_patients - patients_so_far),
+        "unsaved_visits": max(0, total_rows - visits_so_far),
         "breadcrumbs": data_breadcrumbs(
             pdu,
             audit_period,

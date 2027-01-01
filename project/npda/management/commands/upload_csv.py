@@ -1,9 +1,11 @@
 import collections
+import json
+from pathlib import Path
 
 import numpy as np
 from asgiref.sync import async_to_sync
 from django.apps import apps
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from project.constants.csv_headings import csv_definition_for
@@ -11,9 +13,9 @@ from project.npda.general_functions.csv import (
     create_csv_submission,
     csv_parse,
     csv_upload,
-    tidy_up_old_submissions,
 )
 from project.npda.models import NPDAUser, PaediatricDiabetesUnit, Submission
+from project.npda.tasks import upload_csv_task
 
 
 class Command(BaseCommand):
@@ -67,38 +69,55 @@ class Command(BaseCommand):
     def print_errors(self, errors):
         for row, errors_by_field in errors.items():
             # Zero based indexing and +1 for the header
-            print(f"\tRow {row + 2}:")
+            print(f"\tRow {int(row) + 2}:")
             for field, error in errors_by_field.items():
                 print(f"\t\t{field}: {error}")
 
     def upload_csv_to_single_pdu(
-        self, audit_year, pdu_pz_code, user, parsed_csv, csv_file_bytes, csv_file_name
+        self, audit_period, pdu_pz_code, user, parsed_csv, csv_file_bytes, csv_file_name
     ):
         pdu = PaediatricDiabetesUnit.objects.get(pz_code=pdu_pz_code)
-        AuditPeriod = apps.get_model("npda", "AuditPeriod")
-        audit_period = AuditPeriod.objects.filter(start_date__year=audit_year).first()
+        if (
+            not user.has_perm("npda.can_submit_csv")
+            or not audit_period.is_allowed_to_edit(user)
+            or not (
+                user.has_perm("npda.can_access_all_pdus")
+                or user.organisation_employers.filter(pk=pdu.pk).exists()
+            )
+        ):
+            raise CommandError("The user cannot upload to this unit and audit period.")
 
+        previous = Submission.objects.get_submission_for_request(pdu, audit_period)
+        if previous and not previous.csv_file_name:
+            raise CommandError(
+                "The audit team must switch this questionnaire to CSV before upload."
+            )
+        if parsed_csv.missing_columns or parsed_csv.additional_columns:
+            raise CommandError("The file must use the audit period's CSV template.")
+        if (parsed_csv.identifier_column == "Unique Reference Number") != (
+            pdu_pz_code == "PZ248"
+        ):
+            raise CommandError("The patient identifier must match the selected unit.")
+        if set(parsed_csv.df["PDU Number"].dropna()) != {pdu_pz_code}:
+            raise CommandError("The file must match the selected unit.")
         submission = create_csv_submission(
             pdu=pdu,
-            audit_year=audit_year,  # compatibility
             audit_period=audit_period,
             csv_file_bytes=csv_file_bytes,
-            csv_file_name=csv_file_name,
+            csv_file_name=Path(csv_file_name).name,
             user=user,
+            new_dataframe=parsed_csv.df,
+            patient_only_rows=parsed_csv.patient_only_rows,
         )
-
-        errors = async_to_sync(csv_upload)(
-            dataframe=parsed_csv.df,
-            errors_to_return=parsed_csv.errors_to_return,
-            csv_file_name=csv_file_name,
-            submission=submission,
-        )
-
-        tidy_up_old_submissions(pdu=pdu, new_submission=submission)
-
-        if errors:
+        upload_csv_task.run(submission.pk, previous.pk if previous else None)
+        submission.refresh_from_db()
+        if not submission.submission_active:
+            raise CommandError(
+                "CSV replacement failed. Check the file and the current submission."
+            )
+        if submission.errors:
             print("Errors during upload:")
-            self.print_errors(errors)
+            self.print_errors(json.loads(submission.errors))
 
     def upload_as_questionnaire_entries(
         self,
@@ -240,11 +259,14 @@ class Command(BaseCommand):
             csv_file_name = f.name
             csv_file_bytes = f.read()
 
-        parsed_csv = csv_parse(options["file"])
+        period = apps.get_model("npda", "AuditPeriod").objects.get(
+            start_date__year=audit_year
+        )
+        parsed_csv = csv_parse(options["file"], dataset_year=period.get_dataset_year())
 
         if pdu_pz_code:
             self.upload_csv_to_single_pdu(
-                audit_year, pdu_pz_code, user, parsed_csv, csv_file_bytes, csv_file_name
+                period, pdu_pz_code, user, parsed_csv, csv_file_bytes, csv_file_name
             )
         else:
             self.upload_as_questionnaire_entries(

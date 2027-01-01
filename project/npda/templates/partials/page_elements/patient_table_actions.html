@@ -72,7 +72,7 @@
                             <li>
                                 <button type="button"
                                         onclick="switch_to_csv_modal_{{submission.pk}}.showModal()"
-                                        class="text-rcpch_red"
+                                        class="text-rcpch_red">
                                     <i class="fa-solid fa-download"></i>
                                     Switch to CSV submission (Audit Team Only)
                                 </button>
@@ -92,7 +92,8 @@
                         Upload CSV
                     </a>
                 </li>
-                <li>
+                {% if not submission.questionnaire_export %}
+                  <li>
                     <button class="btn {% if submission_error_count > 0 %} btn-warning {% else %} btn-success {% endif %} text-white {% if not perms.npda.view_submission %}btn-disabled{% endif %}"
                             type="button"
                             onclick="quality_report_modal_{{submission.pk}}.showModal()">
@@ -102,9 +103,9 @@
                             <span class="badge badge-error">{{ submission_error_count }}</span>
                         {% endif %}
                     </button>
-                </li>
-                <!-- Pop up which shows data protection guidance for report -->
-                {% include 'partials/page_elements/quality_report_popup.html' %}
+                  </li>
+                  {% include 'partials/page_elements/quality_report_popup.html' %}
+                {% endif %}
                 <!-- Pop up which shows data protection guidance for original data download -->
                 {% include 'partials/page_elements/original_data_popup.html' %}
                 <!-- Pop up which explains implications of switching from CSV to questionnaire for submissions -->
@@ -125,7 +126,7 @@
                                         onclick="original_data_modal_{{submission.pk}}.showModal()"
                                         class="{% if not perms.npda.can_download_csv %}btn-disabled{% endif %}">
                                     <i class="fa-solid fa-download"></i>
-                                    Download original file
+                                    {% if submission.questionnaire_export %}Download questionnaire CSV{% else %}Download original file{% endif %}
                                 </button>
                                 {# Note: Was an <a> tag before, ensure consistency #}
                             </li>
@@ -144,7 +145,7 @@
                                 </a>
                                 <button type="button"
                                         onclick="switch_to_questionnaire_modal_{{submission.pk}}.showModal()"
-                                        class="text-rcpch_red"
+                                        class="text-rcpch_red">
                                     <i class="fa-solid fa-download"></i>
                                     Switch to questionnaire submission (Audit Team Only)
                                 </button>

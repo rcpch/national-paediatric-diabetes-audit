@@ -1,9 +1,27 @@
 {% load npda_tags %}
 <div id="upload-container">
-  {% if not upload_complete %}
+  {% if superseded or upload_failed or timeout %}
+    <div class="max-w-2xl mx-auto px-6" role="alert">
+      {% if superseded %}
+        <h1 class="text-2xl font-bold mb-5">A newer file was submitted</h1>
+        <p>This file is not active. Check submission history to see which file is in use.</p>
+      {% elif timeout %}
+        <h1 class="text-2xl font-bold mb-5">Upload still pending</h1>
+        <p>Processing is taking longer than expected. Check submission history before trying again.</p>
+      {% else %}
+        <h1 class="text-2xl font-bold mb-5">Upload failed</h1>
+        {% if missing_questionnaire_data %}
+          <p>Your questionnaire is still active. Check that the CSV includes every patient, all visit dates and any dates and reasons for leaving. Leave all visit fields blank for patients with no visits.</p>
+        {% else %}
+          <p>NPDA could not accept this file. Check submission history before trying again or contact the NPDA team.</p>
+        {% endif %}
+      {% endif %}
+      <a class="btn bg-rcpch_dark_blue text-white hover:bg-rcpch_strong_blue mt-5" href="{% data_url 'pdu-submissions' %}">View submission history</a>
+    </div>
+  {% elif not upload_complete %}
     <div id="csv-in-progress-upload-container"
          class="container flex flex-col justify-center items-center my-20"
-         hx-get="{% data_url 'pdu-upload-csv-in-progress' %}"
+         hx-get="{% data_url 'pdu-upload-csv-in-progress' %}?submission={{ upload_id }}"
          hx-trigger="every 1s"
          hx-target="#upload-container"
          hx-swap="outerHTML">

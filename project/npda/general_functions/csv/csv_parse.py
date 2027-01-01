@@ -39,17 +39,30 @@ class ParsedCSVFile:
     errors_to_return: collections.defaultdict[
         int, collections.defaultdict[str, list[str]]
     ]
+    patient_only_rows: frozenset[int]
 
 
-def csv_read(csv_file):
+def csv_read(csv_file, raw_headings=None):
+    # Preserve leading zeroes before pandas infers numbers, including for
+    # accepted variants of the heading such as "unique reference number ".
+    if raw_headings is None:
+        raw_headings = read_csv_headings(csv_file)
+    identifier_fields = (*UNIQUE_IDENTIFIER_ENGLAND, *UNIQUE_IDENTIFIER_JERSEY)
+    names = {entry["heading"] for entry in identifier_fields}
+    identifiers = {
+        heading: str
+        for heading in raw_headings
+        if normalise_heading(heading, identifier_fields) in names
+    }
     try:
-        return pd.read_csv(csv_file, encoding="utf-8")
+        return pd.read_csv(csv_file, encoding="utf-8", dtype=identifiers)
     except UnicodeDecodeError:
         # This is the default you get from Excel when saving on a UK English machine
         # Other encodings are unlikely. Our dataset doesn't expect non-ASCII characters
         # but we have seen non-breaking spaces sneak in (https://github.com/rcpch/national-paediatric-diabetes-audit/issues/999)
-        csv_file.seek(0)
-        return pd.read_csv(csv_file, encoding="ISO-8859-1")
+        if hasattr(csv_file, "seek"):
+            csv_file.seek(0)
+        return pd.read_csv(csv_file, encoding="ISO-8859-1", dtype=identifiers)
 
 
 def normalise_heading(heading: str, headings_objects: tuple[dict, ...]) -> str:
@@ -159,8 +172,6 @@ def read_csv_headings(csv_file) -> list[str]:
             encoding=encoding,
         )
 
-    # Rewind first: csv_parse reads the dataframe before calling this, so a
-    # file-like may already be at EOF
     rewind()
     try:
         header_row = read("utf-8")
@@ -199,7 +210,7 @@ def find_duplicate_headings(
     return sorted((heading, count) for heading, count in counts.items() if count > 1)
 
 
-def reject_duplicate_headings(csv_file, headings_objects: tuple[dict, ...]) -> None:
+def reject_duplicate_headings(raw_headings, headings_objects: tuple[dict, ...]) -> None:
     """
     Raise ValueError if the CSV's header row contains duplicate headings.
 
@@ -208,9 +219,7 @@ def reject_duplicate_headings(csv_file, headings_objects: tuple[dict, ...]) -> N
     before pandas has had a chance to rename exact duplicates
     (NHS Number -> NHS Number.1) and hide them.
     """
-    duplicate_headings = find_duplicate_headings(
-        read_csv_headings(csv_file), headings_objects
-    )
+    duplicate_headings = find_duplicate_headings(raw_headings, headings_objects)
 
     if duplicate_headings:
         duplicate_summary = ", ".join(
@@ -249,7 +258,8 @@ def csv_parse(csv_file, dataset_year=2021):
     # Convert the predefined column names to lowercase
     lowercase_headings_list = [heading.lower() for heading in HEADINGS_LIST]
 
-    df = csv_read(csv_file)
+    raw_headings = read_csv_headings(csv_file)
+    df = csv_read(csv_file, raw_headings)
 
     if any(col.lower() in lowercase_headings_list for col in df.columns):
         # The first row of the csv file matches at least some of the predefined column names
@@ -267,7 +277,7 @@ def csv_parse(csv_file, dataset_year=2021):
     # not been renamed by pandas (NHS Number -> NHS Number.1) and
     # near-duplicates (differing only in spacing, quotes or capitalisation)
     # are caught too.
-    reject_duplicate_headings(csv_file, HEADINGS_OBJECTS)
+    reject_duplicate_headings(raw_headings, HEADINGS_OBJECTS)
 
     # Remove leading and trailing whitespace on column names, strip quotes,
     # rename old template headings and normalise casing (issue #1038)
@@ -363,6 +373,14 @@ def csv_parse(csv_file, dataset_year=2021):
 
     missing_columns = list(set(_headings_list) - set(df.columns))
     additional_columns = list(set(df.columns) - set(_headings_list))
+
+    # Check *all* visit cells before coercion can turn an invalid date into NaT.
+    # A partially filled visit must still go through the normal visit validators.
+    visit_columns = [h["heading"] for h in heading_objects if h.get("model") == "Visit"]
+    patient_only_rows = frozenset()
+    if not missing_columns:
+        blank_visits = cell_is_empty.loc[df.index, visit_columns].all(axis=1)
+        patient_only_rows = frozenset(df.index[blank_visits])
 
     # Check every row has a unique identifier
     # If not, do not progress and raise error to the user with the row number(s)
@@ -539,4 +557,5 @@ def csv_parse(csv_file, dataset_year=2021):
         additional_columns,
         parse_type_error_columns,
         errors_to_return,
+        patient_only_rows,
     )

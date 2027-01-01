@@ -9,7 +9,7 @@
       <form method="post" action="{% data_url 'pdu-submissions' %}">
         {% csrf_token %}
         <input type="hidden" name="audit_id" value="{{ submission.pk }}">
-        <button class="btn btn-primary bg-rcpch_light_blue text-white hover:bg-rcpch_dark_blue"
+        <button class="btn bg-rcpch_dark_blue text-white hover:bg-rcpch_strong_blue"
                 name="submit-data"
                 value="download-data"
                 type="submit"
@@ -18,7 +18,8 @@
                 type="button"
                 onclick="original_data_modal_{{submission.pk}}.close()">
           Cancel
-        </form>
-      </div>
+        </button>
+      </form>
     </div>
-  </dialog>
+  </div>
+</dialog>

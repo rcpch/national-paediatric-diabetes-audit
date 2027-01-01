@@ -124,6 +124,7 @@ class PatientForm(forms.ModelForm):
         self.audit_period = kwargs.pop("audit_period", None)
         self.paediatric_diabetes_unit = kwargs.pop("paediatric_diabetes_unit", None)
         self.override_postcode = kwargs.pop("override_postcode", False)
+        self.staged_csv = kwargs.pop("staged_csv", False)
         self.dataset_year = (
             self.audit_period.get_dataset_year() if self.audit_period else 2021
         )
@@ -374,7 +375,9 @@ class PatientForm(forms.ModelForm):
             )
 
         # Synchronous invocation for npda platform UI vs async for csv_upload.
-        if nhs_number or unique_reference_number:
+        # The file replaces the active submission. Submission.add_patient checks
+        # duplicates within the staged file, independently of the previous file.
+        if (nhs_number or unique_reference_number) and not self.staged_csv:
             import asyncio
 
             if asyncio.iscoroutinefunction(self.validate_uniqueness):
